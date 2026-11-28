@@ -1,8 +1,14 @@
 name: Production Vendor Pipeline (manual)
 
 # Runs ONE vendor step against the PRODUCTION NetSuite account (11319665).
-# Manual dispatch only: there is no schedule and no chain to the next vendor,
-# and item-lifecycle is never started from here.
+# There is no chain to the next vendor, and item-lifecycle is never started
+# from here.
+#
+# One schedule (Andy, 2026-11-28): the Sanmar UPDATE step runs live once a
+# day. It only updates items already linked to the Sanmar feed -- it never
+# creates items. The price guard stays on with no override, so a large price
+# move is held for review instead of written, and Base Price is never lowered.
+# Everything else is manual dispatch only.
 #
 # Two modes:
 #   dry_run (default) -- reports what it would add and change. The client is
@@ -20,6 +26,11 @@ permissions:
   issues: write
 
 on:
+  schedule:
+    # 09:17 UTC = 3:17 AM Central (4:17 AM in summer). Off the top of the
+    # hour because GitHub delays on-the-hour schedules the most; it can still
+    # start hours late.
+    - cron: "17 9 * * *"
   workflow_dispatch:
     inputs:
       vendor:
@@ -84,6 +95,7 @@ jobs:
 
       - name: Resolve run parameters
         env:
+          EVENT: ${{ github.event_name }}
           MODE: ${{ github.event.inputs.mode }}
           CONFIRM: ${{ github.event.inputs.confirm_live }}
           VENDOR_IN: ${{ github.event.inputs.vendor }}
@@ -93,6 +105,13 @@ jobs:
           HAS_PROD_SECRETS: ${{ secrets.NETSUITE_PROD_ACCOUNT_ID != '' && secrets.NETSUITE_PROD_CONSUMER_KEY != '' && secrets.NETSUITE_PROD_CONSUMER_SECRET != '' && secrets.NETSUITE_PROD_TOKEN_ID != '' && secrets.NETSUITE_PROD_TOKEN_SECRET != '' }}
           HAS_MATRIX_IDS: ${{ (vars.NETSUITE_PROD_MATRIX_SCRIPT_ID != '' || secrets.NETSUITE_PROD_MATRIX_SCRIPT_ID != '') && (vars.NETSUITE_PROD_MATRIX_DEPLOY_ID != '' || secrets.NETSUITE_PROD_MATRIX_DEPLOY_ID != '') }}
         run: |
+          if [ "$EVENT" = "schedule" ]; then
+            # The daily run is fixed: Sanmar, update only, live, no item cap.
+            # A schedule carries no inputs, so nothing here can be widened
+            # to another vendor or to the create step without a code change.
+            VENDOR_IN="sanmar"; PHASES_IN="update"
+            MODE="live"; CONFIRM="LIVE"; MAX_ITEMS_IN="0"
+          fi
           if [ "$HAS_PROD_SECRETS" != "true" ]; then
             echo "::error::One or more NETSUITE_PROD_* secrets are missing. Add all five in Settings > Secrets and variables > Actions. Nothing was run."
             exit 1
@@ -224,4 +243,4 @@ jobs:
             -H "Authorization: token ${{ github.token }}" \
             -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/${{ github.repository }}/issues" \
-            -d "{\"title\":\"Production pipeline failed: ${{ env.VENDOR }} (${{ github.event.inputs.mode }})\",\"body\":\"Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}"
+            -d "{\"title\":\"Production pipeline failed: ${{ env.VENDOR }} (${{ github.event.inputs.mode || 'scheduled live' }})\",\"body\":\"Run: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}"
