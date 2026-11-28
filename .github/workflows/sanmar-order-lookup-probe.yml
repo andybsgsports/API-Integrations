@@ -1,0 +1,45 @@
+name: SanMar Order Lookup Probe (read-only)
+
+# Asks SanMar's web services what shipped on a purchase order, to see whether
+# the SanMar colour can be read back for colour matching. Read-only against
+# SanMar, touches NetSuite not at all -- deliberately outside the
+# netsuite-writes concurrency groups. Manual dispatch only.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      po_numbers:
+        description: "Comma-separated purchase order numbers as sent to SanMar"
+        required: false
+        default: "SE-PO1989"
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Look up the purchase orders at SanMar
+        env:
+          SANMAR_SFTP_USERNAME: ${{ secrets.SANMAR_SFTP_USERNAME }}
+          SANMAR_SFTP_PASSWORD: ${{ secrets.SANMAR_SFTP_PASSWORD }}
+          SANMAR_WS_CUSTNO: ${{ secrets.SANMAR_WS_CUSTNO }}
+          SANMAR_WS_USERNAME: ${{ secrets.SANMAR_WS_USERNAME }}
+          SANMAR_WS_PASSWORD: ${{ secrets.SANMAR_WS_PASSWORD }}
+          SANMAR_PO_NUMBERS: ${{ github.event.inputs.po_numbers }}
+        run: python scripts/sanmar_order_lookup_probe.py
