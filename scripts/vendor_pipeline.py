@@ -70,7 +70,7 @@ PHASES = ("discover", "options", "create", "update", "images")
 #: Phases that run only when asked for by name -- never part of the default
 #: run or the nightly chain. ``link`` is the read-only report that matches
 #: existing items to feed SKUs before anything is linked (Andy, 2026-11-20).
-ON_REQUEST_PHASES = ("link", "link-apply")
+ON_REQUEST_PHASES = ("link", "link-apply", "po-match")
 
 #: Per-vendor phase -> script(s). A phase absent from a vendor's map has no
 #: implementation for that vendor yet; the pipeline says so out loud and moves
@@ -117,6 +117,9 @@ PIPELINES: dict[str, dict[str, list[str]]] = {
         # Stamps the UPC and Sanmar unique key on clean matches only, capped
         # by MAX_ITEMS. On request only; writes only in live mode.
         "link-apply": ["scripts/sanmar_link_apply.py"],
+        # Read-only: for items whose BSG colour matches no feed colour, asks
+        # Sanmar what shipped on their purchase orders. On request only.
+        "po-match": ["scripts/sanmar_po_match_report.py"],
     },
     "momentec": {
         # Parents then children for styles NetSuite does not have, plus
