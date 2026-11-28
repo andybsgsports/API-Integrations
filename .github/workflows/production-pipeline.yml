@@ -38,7 +38,7 @@ on:
         required: true
         default: "sanmar"
       phases:
-        description: "Comma-separated: discover,options,create,update. Or link = read-only Sanmar match report; link-apply = link clean matches (capped by max_items)."
+        description: "Comma-separated: discover,options,create,update. Or link = read-only Sanmar match report; link-apply = link clean matches (capped by max_items); po-match = read-only Sanmar purchase order color report."
         required: true
         default: "discover,options,create"
       mode:
@@ -196,6 +196,11 @@ jobs:
           CREATE_MAX_STYLES: ${{ env.CREATE_MAX_STYLES }}
           DCOS_KEY_ID: ${{ secrets.DCOS_KEY_ID }}
           DCOS_KEY_PASSWORD: ${{ secrets.DCOS_KEY_PASSWORD }}
+          # Sanmar web service login, used only by the read-only po-match
+          # report (invoice lookup by purchase order number).
+          SANMAR_WS_CUSTNO: ${{ secrets.SANMAR_WS_CUSTNO }}
+          SANMAR_WS_USERNAME: ${{ secrets.SANMAR_WS_USERNAME }}
+          SANMAR_WS_PASSWORD: ${{ secrets.SANMAR_WS_PASSWORD }}
           # Always on in production: hold Base Price and Purchase Price when
           # more than a quarter of a vendor's prices move more than 25%
           # (Andy, 2026-11-12). See scripts/price_guard.py.
