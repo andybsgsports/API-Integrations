@@ -16,7 +16,11 @@ purchase order and one style:
   item is linked to yet.
 
 When exactly one unmatched BSG colour faces exactly one unlinked Sanmar colour,
-that order is evidence for the pair. A pair is "Clean" only when every order
+that order is evidence for the pair. When an order carries more than one of
+either, the sizes can still settle it: a Sanmar colour fits a BSG colour only
+if every size invoiced in it is a size that BSG colour was ordered in, and the
+pair counts only when it is the single fit in both directions. A pair is
+"Clean" only when every order
 that gives evidence gives the same answer. Nothing is linked here: the output
 is a sheet for Andy, and clean rows can then be added to the confirmed
 pairings file the link step already reads.
@@ -141,27 +145,53 @@ def fetch_invoice(po: str, pid: str, pw: str) -> tuple[set[str], str]:
     return parts, ""
 
 
+def by_size(ns_sizes: dict[str, set[str]],
+            feed_sizes: dict[str, list[set[str]]]) -> dict[str, str]:
+    """BSG colour -> Sanmar colour where the sizes on one order settle it.
+
+    A Sanmar colour fits a BSG colour when every size invoiced in it is a size
+    the BSG colour was ordered in. A pair counts only when it is the single
+    fit in both directions, so two colours ordered in the same sizes are left
+    unanswered.
+    """
+    fits: dict[str, list[str]] = {
+        ns: [feed for feed, parts in feed_sizes.items()
+             if parts and all(part & sizes for part in parts)]
+        for ns, sizes in ns_sizes.items()
+    }
+    out = {}
+    for ns, feeds in fits.items():
+        if len(feeds) != 1:
+            continue
+        if sum(1 for other in fits.values() if feeds[0] in other) == 1:
+            out[ns] = feeds[0]
+    return out
+
+
 def pair(items: list, pos: dict[str, list[tuple[int, str]]],
-         invoices: dict[str, set[str]], feed_unlinked: dict[str, tuple[str, str]],
-         color_name: dict[str, str]) -> list[dict]:
+         invoices: dict[str, set[str]], feed_unlinked: dict[str, tuple],
+         color_name: dict[str, str], size_ids=None) -> list[dict]:
     """One row per style and unmatched BSG colour, with what the orders show.
 
     ``feed_unlinked`` maps a feed unique key that no NetSuite item is linked
-    to -> (style, Sanmar colour).
+    to -> (style, Sanmar colour[, feed size]). ``size_ids`` turns a feed size
+    into the BSG size ids it can sit under; with it, an order carrying more
+    than one unmatched colour of a style can still be settled by size.
     """
     def name_of(item) -> str:
         return color_name.get(item.color_id, item.color_id)
 
-    # purchase order -> style -> unmatched BSG colours on it
-    on_order: dict[str, dict[str, set[str]]] = {}
+    # purchase order -> style -> unmatched BSG colours on it -> their sizes
+    on_order: dict[str, dict[str, dict[str, set[str]]]] = {}
     for item in items:
         for _tid, tranid in pos.get(item.ns_id, []):
             on_order.setdefault(tranid, {}).setdefault(
-                item.style, set()).add(name_of(item))
+                item.style, {}).setdefault(name_of(item), set()).add(item.size_id)
 
     evidence: dict[tuple[str, str], Counter] = {}
     orders_for: dict[tuple[str, str], set[str]] = {}
     answered: dict[tuple[str, str], set[str]] = {}
+    sized: set[tuple[str, str]] = set()
     for tranid, styles in on_order.items():
         for style, ns_colors in styles.items():
             for ns_color in ns_colors:
@@ -170,11 +200,21 @@ def pair(items: list, pos: dict[str, list[tuple[int, str]]],
                 continue
             for ns_color in ns_colors:
                 answered.setdefault((style, ns_color), set()).add(tranid)
-            feed_colors = {feed_unlinked[k][1] for k in invoices[tranid]
-                           if k in feed_unlinked and feed_unlinked[k][0] == style}
-            if len(ns_colors) == 1 and len(feed_colors) == 1:
+            feed_sizes: dict[str, list[set[str]]] = {}
+            for k in invoices[tranid]:
+                entry = feed_unlinked.get(k)
+                if not entry or entry[0] != style:
+                    continue
+                sizes = (set(size_ids(entry[2]))
+                         if size_ids and len(entry) > 2 else set())
+                feed_sizes.setdefault(entry[1], []).append(sizes)
+            if len(ns_colors) == 1 and len(feed_sizes) == 1:
                 evidence.setdefault((style, next(iter(ns_colors))),
-                                    Counter())[next(iter(feed_colors))] += 1
+                                    Counter())[next(iter(feed_sizes))] += 1
+            elif size_ids and ns_colors and feed_sizes:
+                for ns_color, feed_color in by_size(ns_colors, feed_sizes).items():
+                    evidence.setdefault((style, ns_color), Counter())[feed_color] += 1
+                    sized.add((style, ns_color))
 
     counts = Counter((item.style, name_of(item)) for item in items)
     rows = []
@@ -198,6 +238,8 @@ def pair(items: list, pos: dict[str, list[tuple[int, str]]],
             "orders": orders,
             "evidence": "; ".join(f"{c} ({k} order{'s' if k != 1 else ''})"
                                   for c, k in votes.most_common()),
+            "method": ("" if status != CLEAN else
+                       "Settled By Size" if key in sized else "One Color Each Side"),
         })
     return rows
 
@@ -210,11 +252,12 @@ def write_csvs(rows: list[dict], items: list, pos: dict, color_name: dict,
     with p.open("w", encoding="utf-8", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["Style", "NetSuite Color (Unmatched)", "Items",
-                    "Sanmar Color On The Invoices", "Status",
+                    "Sanmar Color On The Invoices", "Status", "How",
                     "What The Orders Showed", "Sanmar Purchase Orders"])
         for r in rows:
             w.writerow([r["style"], r["ns_color"], r["items"], r["sanmar_color"],
-                        r["status"], r["evidence"], "; ".join(r["orders"][:12])])
+                        r["status"], r.get("method", ""), r["evidence"],
+                        "; ".join(r["orders"][:12])])
     paths.append(p)
 
     status_of = {(r["style"], r["ns_color"]): r["status"] for r in rows}
@@ -258,7 +301,8 @@ def main() -> int:
     color_name = a["color_name"]
 
     items = unmatched_color_items(a, vendor_items)
-    feed_unlinked = {r.unique_key: (r.style, r.color_name) for r in report.unmatched}
+    feed_unlinked = {r.unique_key: (r.style, r.color_name, r.size)
+                     for r in report.unmatched}
     print(f"{LABEL}: active Sanmar items with an unmatched color: {len(items):,}")
 
     pos = purchase_orders(client, [i.ns_id for i in items])
@@ -282,7 +326,8 @@ def main() -> int:
     for note, n in misses.most_common(5):
         print(f"{LABEL}:   no invoice ({n:,}): {note}")
 
-    rows = pair(items, pos, invoices, feed_unlinked, color_name)
+    rows = pair(items, pos, invoices, feed_unlinked, color_name,
+                size_ids=options.size_candidates)
     by_status = Counter(r["status"] for r in rows)
     items_by_status: Counter[str] = Counter()
     for r in rows:
@@ -291,6 +336,9 @@ def main() -> int:
     for status in (CLEAN, CONFLICT, NO_EVIDENCE, NO_INVOICE, NO_PO):
         print(f"{LABEL}:   {status}: {by_status[status]:,} pairs, "
               f"{items_by_status[status]:,} items")
+    by_sizes = [r for r in rows if r.get("method") == "Settled By Size"]
+    print(f"{LABEL}:   of the Clean pairs, settled by size: {len(by_sizes):,} pairs, "
+          f"{sum(r['items'] for r in by_sizes):,} items")
     for r in [r for r in rows if r["status"] == CLEAN][:20]:
         print(f"{LABEL}:   {r['style']} {r['ns_color']} = {r['sanmar_color']} "
               f"({r['evidence']})")
