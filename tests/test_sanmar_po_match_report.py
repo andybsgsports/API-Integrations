@@ -21,9 +21,43 @@ FEED = {
 }
 
 
-def _item(ns_id, style, color_id):
+def _item(ns_id, style, color_id, size_id="1"):
     return NsChild(ns_id=ns_id, style=style, itemid=f"{style}-{ns_id}",
-                   color_id=color_id, size_id="1")
+                   color_id=color_id, size_id=size_id)
+
+
+SIZED = {"K1": ("PC450", "Cardinal Red", "Small"), "K1L": ("PC450", "Cardinal Red", "Large"),
+         "K4": ("PC450", "Military Green", "2XL")}
+SIZE_IDS = {"Small": ["10"], "Large": ["11"], "2XL": ["12"]}
+
+
+def _size_ids(name):
+    return SIZE_IDS.get(name, [])
+
+
+def test_two_colors_on_one_order_are_settled_by_size():
+    items = [_item("1", "PC450", "7", "10"), _item("2", "PC450", "7", "11"),
+             _item("3", "PC450", "9", "12")]
+    pos = {i.ns_id: [(10, "PO-A")] for i in items}
+    rows = pm.pair(items, pos, {"PO-A": {"K1", "K1L", "K4"}}, SIZED, NAMES,
+                   size_ids=_size_ids)
+    card, mgrn = _row(rows, "PC450", "Cardinal"), _row(rows, "PC450", "Mgrn")
+    assert (card["status"], card["sanmar_color"], card["method"]) == (
+        pm.CLEAN, "Cardinal Red", "Settled By Size")
+    assert (mgrn["status"], mgrn["sanmar_color"]) == (pm.CLEAN, "Military Green")
+
+
+def test_same_sizes_in_both_colors_stay_unanswered():
+    items = [_item("1", "PC450", "7", "10"), _item("2", "PC450", "9", "10")]
+    pos = {i.ns_id: [(10, "PO-A")] for i in items}
+    feed = {"A": ("PC450", "Cardinal Red", "Small"), "B": ("PC450", "Military Green", "Small")}
+    rows = pm.pair(items, pos, {"PO-A": {"A", "B"}}, feed, NAMES, size_ids=_size_ids)
+    assert {r["status"] for r in rows} == {pm.NO_EVIDENCE}
+
+
+def test_a_size_the_color_was_not_ordered_in_is_not_a_fit():
+    assert pm.by_size({"Cardinal": {"10"}}, {"Cardinal Red": [{"11"}]}) == {}
+    assert pm.by_size({"Cardinal": {"10"}}, {"Cardinal Red": [set()]}) == {}
 
 
 def _row(rows, style, color):
