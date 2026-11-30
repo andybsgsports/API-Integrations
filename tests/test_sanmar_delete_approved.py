@@ -51,3 +51,73 @@ def test_no_other_script_deletes_records():
     hits = [p.name for p in (ROOT / "scripts").glob("*.py")
             if "delete_record(" in p.read_text(encoding="utf-8")]
     assert hits == ["sanmar_delete_approved.py"]
+
+
+class _Refused(Exception):
+    def __init__(self, status, message, payload=None):
+        super().__init__(f"NetSuite {status}: {message}")
+        self.status = status
+        self.payload = payload
+
+
+def test_permission_refusal_is_told_apart_from_a_dependency_refusal():
+    assert sd.is_permission_refusal(_Refused(403, "Forbidden", "Permission violation"))
+    assert sd.is_permission_refusal(_Refused(401, "Unauthorized"))
+    assert sd.is_permission_refusal(
+        _Refused(400, "Bad Request", {"o:errorCode": "INSUFFICIENT_PERMISSION"}))
+    assert not sd.is_permission_refusal(
+        _Refused(400, "Bad Request", "This record cannot be deleted because it has "
+                                     "dependent records."))
+
+
+class _Client:
+    """Stands in for NetSuite: two clean approved items, deletes refused."""
+
+    def __init__(self, exc):
+        self.exc = exc
+        self.deletes = []
+        self.updates = []
+
+    def suiteql(self, sql):
+        if sql.startswith("SELECT id, itemid, parent"):
+            return [{"id": 5, "itemid": "A-Red-Large", "parent": 9, "isinactive": "F"},
+                    {"id": 6, "itemid": "A-Red-Small", "parent": 9, "isinactive": "F"}]
+        return []
+
+    def delete_record(self, record_type, internal_id):
+        self.deletes.append(internal_id)
+        raise self.exc
+
+    def update_record(self, record_type, internal_id, body, **kw):
+        self.updates.append((internal_id, body))
+
+
+def _run(monkeypatch, tmp_path, exc):
+    from types import SimpleNamespace
+    client = _Client(exc)
+    monkeypatch.setattr(sd, "get_config", lambda: SimpleNamespace(
+        sync=SimpleNamespace(dry_run=False), netsuite=None))
+    monkeypatch.setattr(sd, "NetSuiteClient", lambda cfg: client)
+    monkeypatch.setattr(sd, "load_approved", lambda: [
+        {"id": "5", "item": "A-Red-Large"}, {"id": "6", "item": "A-Red-Small"}])
+    monkeypatch.setattr(sd, "RESULT", tmp_path / "result.csv")
+    return sd.main(), client, (tmp_path / "result.csv").read_text(encoding="utf-8")
+
+
+def test_no_permission_stops_the_run_and_makes_nothing_inactive(monkeypatch, tmp_path, capsys):
+    rc, client, result = _run(monkeypatch, tmp_path,
+                              _Refused(403, "Forbidden", "Permission violation"))
+    assert rc == 1
+    assert client.deletes == ["5"]          # stopped after the first refusal
+    assert client.updates == []             # nothing made inactive
+    assert sd.NO_PERMISSION in result and sd.NOT_TRIED in result
+    assert "STOPPED" in capsys.readouterr().out
+
+
+def test_dependency_refusal_still_falls_back_to_inactive(monkeypatch, tmp_path):
+    rc, client, result = _run(monkeypatch, tmp_path, _Refused(
+        400, "Bad Request", "This record cannot be deleted because it has dependent records."))
+    assert rc == 0
+    assert client.deletes == ["5", "6"]
+    assert client.updates == [("5", {"isInactive": True}), ("6", {"isInactive": True})]
+    assert "Made Inactive" in result

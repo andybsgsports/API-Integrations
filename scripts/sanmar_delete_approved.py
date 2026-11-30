@@ -13,8 +13,11 @@ on purpose:
 * each item is re-read first and skipped unless it is still exactly the item
   that was approved (same name, a matrix child) with no transaction lines, no
   stock or open quantity, and no vendor other than Sanmar;
-* if NetSuite refuses the delete (it does when anything depends on the item)
-  the item is made inactive instead, which is what Andy had approved before;
+* if NetSuite refuses the delete because something depends on the item, the
+  item is made inactive instead, which is what Andy had approved before;
+* if NetSuite refuses because this integration's role may not delete items
+  (403 Permission violation, production 2026-11-30), nothing is made inactive:
+  the run stops at once, says so, and fails, so the refusal is seen;
 * a dry run writes nothing and prints what each item would get.
 
 A delete is permanent: NetSuite has no undo, and the item's internal id is
@@ -40,6 +43,23 @@ DELETE_MAX = int(os.environ.get("DELETE_MAX", "50") or "50")
 
 DELETE = "Delete"
 GONE = "Already Gone"
+NO_PERMISSION = "Not Deleted (No Permission To Delete Items)"
+NOT_TRIED = "Not Tried (Run Stopped: No Permission To Delete Items)"
+
+
+def is_permission_refusal(exc: Exception) -> bool:
+    """True when NetSuite refused because the role may not delete, not because
+    of the item.
+
+    A 401 or 403, or a "permission" message, is about who is asking. It says
+    nothing about whether the item has history, so it must never be answered
+    with the make-inactive fallback (production 2026-11-30: 34 items were made
+    inactive that way and the refusal went unreported).
+    """
+    if getattr(exc, "status", None) in (401, 403):
+        return True
+    text = f"{exc} {getattr(exc, 'payload', '')!r}".lower()
+    return "permission" in text or "insufficient_permission" in text
 
 
 def load_approved(path: Path = APPROVED) -> list[dict]:
@@ -118,12 +138,18 @@ def main() -> int:
     client = NetSuiteClient(cfg.netsuite)
     state = current_state(client, [a["id"] for a in approved])
 
-    counts = {"deleted": 0, "inactive": 0, "skipped": 0, "gone": 0, "failed": 0}
+    counts = {"deleted": 0, "inactive": 0, "skipped": 0, "gone": 0, "failed": 0,
+              "no_permission": 0}
     rows = []
+    stopped = False
     for a in approved:
         action, reason = decide(a, state.get(a["id"]))
         outcome = action
-        if action == GONE:
+        if stopped and action == DELETE:
+            outcome = NOT_TRIED
+            reason = "left exactly as it was"
+            counts["no_permission"] += 1
+        elif action == GONE:
             counts["gone"] += 1
         elif action != DELETE:
             counts["skipped"] += 1
@@ -138,6 +164,18 @@ def main() -> int:
                 counts["deleted"] += 1
             except Exception as exc:  # noqa: BLE001 - NetSuite's refusal is the signal
                 refusal = f"{exc} {getattr(exc, 'payload', '')!r}"[:200]
+                if is_permission_refusal(exc):
+                    outcome = NO_PERMISSION
+                    reason = refusal
+                    counts["no_permission"] += 1
+                    stopped = True
+                    print(f"{LABEL}: STOPPED. NetSuite refused to delete item "
+                          f"{a['id']} {a['item']} because this integration's role "
+                          f"does not have permission to delete items: {refusal}")
+                    print(f"{LABEL}: nothing was made inactive in its place. The "
+                          "remaining items were not tried and are unchanged.")
+                    rows.append([a["id"], a["item"], outcome, reason])
+                    continue
                 try:
                     client.update_record("inventoryItem", a["id"], {"isInactive": True})
                     outcome = "Made Inactive (NetSuite Refused The Delete)"
@@ -160,7 +198,8 @@ def main() -> int:
     print(f"{LABEL}: approved: {len(approved)}; {verb}: {counts['deleted']}; "
           f"made inactive because NetSuite refused: {counts['inactive']}; "
           f"skipped: {counts['skipped']}; already gone: {counts['gone']}; "
-          f"failed: {counts['failed']}")
+          f"failed: {counts['failed']}; "
+          f"not deleted, no permission: {counts['no_permission']}")
     if live and counts["deleted"]:
         left = client.suiteql(
             "SELECT id FROM item WHERE id IN ("
@@ -168,7 +207,7 @@ def main() -> int:
         print(f"{LABEL}: read back: {counts['deleted'] - len(left)} of "
               f"{counts['deleted']} deleted item(s) are gone from NetSuite")
     print(f"wrote {RESULT}")
-    return 1 if counts["failed"] else 0
+    return 1 if counts["failed"] or counts["no_permission"] else 0
 
 
 if __name__ == "__main__":
