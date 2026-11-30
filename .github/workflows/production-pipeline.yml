@@ -27,10 +27,12 @@ permissions:
 
 on:
   schedule:
-    # 09:17 UTC = 3:17 AM Central (4:17 AM in summer). Off the top of the
-    # hour because GitHub delays on-the-hour schedules the most; it can still
-    # start hours late.
-    - cron: "17 9 * * *"
+    # 00:17 UTC. GitHub starts this repository's schedules about 8 to 9 hours
+    # late (the first run, set for 09:17 UTC, began 17:57 UTC = midday
+    # Central), so 00:17 UTC is meant to land around 3 AM Central. If GitHub
+    # ever runs it on time it starts at 6:17 PM Central (7:17 PM in summer),
+    # still outside the working day.
+    - cron: "17 0 * * *"
   workflow_dispatch:
     inputs:
       vendor:

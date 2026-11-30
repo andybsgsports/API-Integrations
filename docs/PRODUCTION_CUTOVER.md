@@ -74,7 +74,8 @@ Then point workflows at production by swapping the secret names in the
 `production-pipeline.yml` ("Production Vendor Pipeline (manual)") runs one
 vendor step against production using the `NETSUITE_PROD_*` secrets. No
 chain, no item-lifecycle. One schedule (Andy, 2026-11-28): the Sanmar
-`update` step runs live once a day at 09:17 UTC with no item cap. It only
+`update` step runs live once a day (cron 00:17 UTC; GitHub starts it about
+8 to 9 hours late, so it lands around 3 AM Central) with no item cap. It only
 updates items already linked to the feed, never creates, and runs with the
 price guard on and no override. Everything else is manual dispatch.
 
