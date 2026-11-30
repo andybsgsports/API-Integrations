@@ -136,6 +136,40 @@ SIZE_ALIASES: dict[str, tuple[str, ...]] = {
 
 _TALL = " tall"
 
+#: Fit letters SanMar appends to a size on fit-only styles (Red Kap work
+#: shirts): ``LR`` is Large Regular, ``LL`` is Large Long.
+_FIT_LETTERS = ("R", "L")
+
+
+def fit_plain_sizes(raw_sizes: list[str]) -> dict[str, str]:
+    """Feed size -> plain size, for a style sold in one fit only.
+
+    SanMar sells some styles with the fit built into every size code: SP14 is
+    ``SR, MR, LR, XLR, 2XLR`` (Regular) and SP14LONG is ``ML, LL, XLL, 2XLL``
+    (Long). BSG's items carry the plain size (``Small``, ``Large``), so nothing
+    lines up (production, 2026-11-30: 114 valid SP14 / SP14LONG / SP24LONG
+    items read as unmatched).
+
+    Returns a map only when EVERY size in the style is an unknown code that
+    becomes a known size once the same trailing fit letter is removed. A style
+    with any ordinary size, or with two fits, returns nothing, so a regular
+    and a long cut can never be confused.
+    """
+    out: dict[str, str] = {}
+    letters = set()
+    for raw in raw_sizes:
+        code = (raw or "").strip().upper()
+        if len(code) < 2 or code[-1] not in _FIT_LETTERS:
+            return {}
+        if normalize_size(code) != (raw or "").strip():
+            return {}  # an ordinary size the vocabulary already knows
+        plain = normalize_size(code[:-1])
+        if plain == code[:-1]:
+            return {}  # removing the letter does not leave a known size
+        letters.add(code[-1])
+        out[normalize_size(raw)] = plain
+    return out if len(letters) == 1 else {}
+
 
 def heuristic_abbrev(full_color: str) -> str:
     """BSG-style abbreviation guess: first two letters of each word, joined.
@@ -388,11 +422,16 @@ def match_existing(
             report.dup_parents[style.style] = others
         report.ns_children_total += len(children)
 
-        # Tall-only style: every feed size is a Tall, and no item in NetSuite
-        # carries a Tall size.
+        # Tall-only style: every feed size is a Tall, so an item carrying the
+        # plain size can only be the Tall. An item that does carry the Tall
+        # size is tried first, so it always wins over a plain-sized one
+        # (production, 2026-11-30: PC90HT has both kinds; the plain-sized
+        # colours were left unmatched while the rule required no Tall item).
         tall_style = bool(style.skus) and all(
             normalize_size(k.size).lower().endswith(_TALL) for k in style.skus
-        ) and not any(options.is_tall(sz) for _c, sz in opt_index)
+        )
+        # Fit-only style (Red Kap Regular / Long): see fit_plain_sizes.
+        fit_plain = fit_plain_sizes([k.size for k in style.skus])
 
         claimed: set[str] = set()
         for sku in style.skus:
@@ -418,6 +457,12 @@ def match_existing(
                              if v not in size_ids]
                     via_tall = bool(extra)
                     size_ids = size_ids + extra
+                via_fit = False
+                if size_n in fit_plain:
+                    extra = [v for v in options.size_candidates(fit_plain[size_n])
+                             if v not in size_ids]
+                    via_fit = bool(extra)
+                    size_ids = size_ids + extra
                 confirmed_ns = pairings.get(
                     (style.style.upper(), color_key(sku.color_name)))
                 confirmed = [
@@ -438,6 +483,8 @@ def match_existing(
                         row.method = method
                         if via_tall and size_id in extra:
                             row.method = "option:tall-style"
+                        if via_fit and size_id in extra:
+                            row.method = "option:fit-style"
                         if len(hit) > 1:
                             report.ambiguous[sku.unique_key] = list(hit)
                         # Matched via abbreviation/heuristic => the list value's
