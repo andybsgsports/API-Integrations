@@ -188,6 +188,17 @@ class NetSuiteClient:
             self._json_or_error(resp)  # raises
         return _internal_id_from_location(resp.headers.get("Location", ""))
 
+    def delete_record(self, record_type: str, internal_id: str) -> None:
+        """DELETE a record by internal id. Permanent: NetSuite has no undo.
+
+        NetSuite itself refuses when the record has dependent records
+        (transactions, for an item); that refusal is raised like any other.
+        """
+        url = self._url(f"{self.RECORD_PATH}/{record_type}/{internal_id}")
+        resp = self._request("DELETE", url)
+        if resp.status_code not in (200, 204):
+            self._json_or_error(resp)  # raises
+
     def update_record(
         self, record_type: str, internal_id: str, body: dict[str, Any], *, replace: bool = False
     ) -> None:

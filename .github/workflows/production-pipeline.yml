@@ -40,7 +40,7 @@ on:
         required: true
         default: "sanmar"
       phases:
-        description: "Comma-separated: discover,options,create,update. Or link = read-only Sanmar match report; link-apply = link clean matches (capped by max_items); po-match = read-only Sanmar purchase order color report."
+        description: "Comma-separated: discover,options,create,update. Or link = read-only Sanmar match report; link-apply = link clean matches (capped by max_items); po-match = read-only Sanmar purchase order color report; delete-approved = permanently delete the items listed in data/sanmar_delete_approved.csv (dry_run lists them)."
         required: true
         default: "discover,options,create"
       mode:
@@ -222,7 +222,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: sanmar-link-report
-          path: data/sanmar_link_*.csv
+          path: |
+            data/sanmar_link_*.csv
+            data/sanmar_delete_result.csv
           if-no-files-found: ignore
           retention-days: 30
 
