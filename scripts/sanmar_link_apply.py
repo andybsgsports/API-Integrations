@@ -83,6 +83,40 @@ def plan(client, styles, vendor_items: set[str], cap: int) -> dict:
             "styles_checked": checked}
 
 
+def drop_taken(client, jobs: list[dict], *, has_key: bool = True) -> tuple[list[dict], list[dict]]:
+    """Split ``jobs`` into (safe to link, already on another item).
+
+    A feed SKU belongs on one NetSuite item. If another item already carries
+    its UPC or Sanmar key, linking this one would put the same product on two
+    items (production, 2026-11-30: DT672 Small ended up on two items, and a
+    practice run showed 14 more about to follow). Such a job is never written;
+    it is listed so a person can decide which item is the real one.
+    """
+    holder: dict[str, tuple[str, str]] = {}
+    for i in range(0, len(jobs), STYLE_CHUNK):
+        part = jobs[i : i + STYLE_CHUNK]
+        upcs = ", ".join("'" + str(e["upc"]).replace("'", "") + "'" for e in part)
+        where = f"upccode IN ({upcs})"
+        if has_key:
+            keys = ", ".join("'" + str(e["key"]).replace("'", "") + "'" for e in part)
+            where += f" OR {KEY_FIELD} IN ({keys})"
+        select = f"SELECT id, itemid, upccode, {KEY_FIELD} AS k FROM item" if has_key \
+            else "SELECT id, itemid, upccode FROM item"
+        for r in client.suiteql(f"{select} WHERE {where}"):
+            who = (str(r["id"]), str(r.get("itemid") or ""))
+            for value in (r.get("upccode"), r.get("k")):
+                if value:
+                    holder.setdefault(str(value).strip(), who)
+    safe, taken = [], []
+    for e in jobs:
+        other = holder.get(str(e["upc"])) or holder.get(str(e["key"]))
+        if other and other[0] != str(e["id"]):
+            taken.append({**e, "other_id": other[0], "other_item": other[1]})
+        else:
+            safe.append(e)
+    return safe, taken
+
+
 def read_back(client, jobs: list[dict]) -> int:
     """How many of ``jobs`` now carry their UPC, read from NetSuite."""
     good = 0
@@ -121,11 +155,16 @@ def main() -> int:
               "UPC is written")
 
     p = plan(client, styles, vendor_items, cap)
-    jobs = p["jobs"]
+    jobs, taken = drop_taken(client, p["jobs"], has_key=has_key)
     print(f"{LABEL}: cap {cap or 'none'}; styles checked: "
           f"{p['styles_checked']:,} of {len(styles):,}; clean items to link: "
           f"{len(jobs):,}; already linked: {p['already']:,}; "
           f"left alone, different UPC on the item: {len(p['other_upc']):,}")
+    print(f"{LABEL}: left alone, the UPC or Sanmar key is already on another "
+          f"item: {len(taken):,}")
+    for e in taken[:LIST_MAX]:
+        print(f"{LABEL}: left alone: item {e['id']} {e['item']} would get the "
+              f"same Sanmar product as item {e['other_id']} {e['other_item']}")
     for e in p["other_upc"][:LIST_MAX]:
         print(f"{LABEL}: left alone: item {e['id']} {e['item']} has UPC "
               f"{e['current_upc']}, feed says {e['upc']}")
