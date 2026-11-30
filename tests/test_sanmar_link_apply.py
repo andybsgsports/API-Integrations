@@ -111,3 +111,43 @@ def test_writes_only_upc_and_key():
     assert "externalId" not in src
     assert src.count('body[') == 1 and '"upcCode"' in src
     assert "update_record" not in src
+
+
+# --- one Sanmar product on one item (production, 2026-11-30) ----------------
+
+class _HolderClient:
+    def __init__(self, rows):
+        self.rows = rows
+        self.queries = []
+
+    def suiteql(self, query: str, **_kw):
+        self.queries.append(query)
+        return self.rows
+
+
+def _job(i, upc, key):
+    return {"id": i, "item": f"X-{i}", "upc": upc, "key": key}
+
+
+def test_job_is_dropped_when_another_item_has_its_key_or_upc():
+    client = _HolderClient([
+        {"id": "900", "itemid": "NKDX6716-College Navy-Large", "upccode": "U1", "k": "K1"},
+        {"id": "901", "itemid": "Other", "upccode": "U3", "k": None},
+    ])
+    jobs = [_job("1", "U1", "K1"), _job("2", "U2", "K2"), _job("3", "U3", "K3")]
+    safe, taken = la.drop_taken(client, jobs)
+    assert [e["id"] for e in safe] == ["2"]
+    assert [(e["id"], e["other_id"]) for e in taken] == [("1", "900"), ("3", "901")]
+    assert "NKDX6716-College Navy-Large" in taken[0]["other_item"]
+
+
+def test_item_holding_its_own_values_is_not_dropped():
+    client = _HolderClient([{"id": "1", "itemid": "X-1", "upccode": "U1", "k": "K1"}])
+    safe, taken = la.drop_taken(client, [_job("1", "U1", "K1")])
+    assert [e["id"] for e in safe] == ["1"] and taken == []
+
+
+def test_without_the_key_field_only_the_upc_is_checked():
+    client = _HolderClient([])
+    la.drop_taken(client, [_job("1", "U1", "K1")], has_key=False)
+    assert la.KEY_FIELD not in client.queries[0]
