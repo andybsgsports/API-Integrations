@@ -244,6 +244,87 @@ def test_tall_fallback_not_used_for_mixed_style():
     assert [r.ns_id for r in report.rows] == ["8", None]
 
 
+def test_tall_only_style_matches_plain_size_beside_real_tall_items():
+    # PC90HT in production: one colour sized "Large Tall", another plain "Large".
+    colors = _COLORS + [{"id": "3", "name": "Navy", "abbreviation": ""}]
+    items = {"PC90HT": [
+        {"id": "20", "itemid": "PC90HT-Black-Large Tall", "color": "2", "size": "12"},
+        {"id": "21", "itemid": "PC90HT-Navy-Large", "color": "3", "size": "10"}]}
+    report = match_existing(
+        FakeClient(colors, _SIZES, items),
+        [_style("PC90HT", _sku("PC90HT", "Black", "Black", "LT", "k1"),
+                _sku("PC90HT", "Navy", "Navy", "LT", "k2"))])
+    assert [r.ns_id for r in report.rows] == ["20", "21"]
+    assert report.rows[0].method != "option:tall-style"
+    assert report.rows[1].method == "option:tall-style"
+
+
+def test_real_tall_item_wins_over_a_plain_one_in_the_same_color():
+    items = {"PC90HT": [
+        {"id": "21", "itemid": "PC90HT-Black-Large", "color": "2", "size": "10"},
+        {"id": "20", "itemid": "PC90HT-Black-Large Tall", "color": "2", "size": "12"}]}
+    report = match_existing(
+        FakeClient(_COLORS, _SIZES, items),
+        [_style("PC90HT", _sku("PC90HT", "Black", "Black", "LT", "k1"))])
+    assert report.rows[0].ns_id == "20"
+    assert [i.ns_id for i in report.unclaimed] == ["21"]
+
+
+# --- fit-only styles: Red Kap Regular / Long (production, 2026-11-30) --------
+
+_FIT_SIZES = [{"id": "30", "name": "Small"}, {"id": "31", "name": "Medium"},
+              {"id": "32", "name": "Large"}, {"id": "33", "name": "X-Large"},
+              {"id": "34", "name": "2X-Large"}]
+
+
+def test_fit_plain_sizes_only_for_a_single_fit_style():
+    from sanmar_netsuite.netsuite.adopt import fit_plain_sizes
+    assert fit_plain_sizes(["SR", "MR", "LR", "XLR", "2XLR"]) == {
+        "SR": "Small", "MR": "Medium", "LR": "Large", "XLR": "X-Large",
+        "2XLR": "2X-Large"}
+    assert fit_plain_sizes(["ML", "LL", "XLL", "2XLL"]) == {
+        "ML": "Medium", "LL": "Large", "XLL": "X-Large", "2XLL": "2X-Large"}
+    assert fit_plain_sizes(["LR", "LL"]) == {}          # two fits in one style
+    assert fit_plain_sizes(["S", "M", "L", "XL"]) == {}  # ordinary sizes
+    assert fit_plain_sizes(["LR", "L"]) == {}            # mixed with ordinary
+    assert fit_plain_sizes(["32", "34"]) == {}
+    assert fit_plain_sizes([]) == {}
+
+
+def test_regular_fit_style_matches_plain_sizes():
+    items = {"SP14": [
+        {"id": "40", "itemid": "SP14-Black-Small", "color": "2", "size": "30"},
+        {"id": "41", "itemid": "SP14-Black-2X-Large", "color": "2", "size": "34"}]}
+    report = match_existing(
+        FakeClient(_COLORS, _FIT_SIZES, items),
+        [_style("SP14", _sku("SP14", "Black", "Black", "SR", "k1"),
+                _sku("SP14", "Black", "Black", "2XLR", "k2"),
+                _sku("SP14", "Black", "Black", "LR", "k3"))])
+    assert [r.ns_id for r in report.rows] == ["40", "41", None]
+    assert [r.method for r in report.rows[:2]] == ["option:fit-style"] * 2
+    assert report.unclaimed == []
+
+
+def test_long_fit_style_matches_plain_sizes():
+    items = {"SP14LONG": [
+        {"id": "42", "itemid": "SP14LONG-Black-Large", "color": "2", "size": "32"}]}
+    report = match_existing(
+        FakeClient(_COLORS, _FIT_SIZES, items),
+        [_style("SP14LONG", _sku("SP14LONG", "Black", "Black", "LL", "k1"))])
+    assert report.rows[0].ns_id == "42"
+    assert report.rows[0].method == "option:fit-style"
+
+
+def test_fit_fallback_not_used_when_a_style_has_ordinary_sizes():
+    items = {"X1": [
+        {"id": "43", "itemid": "X1-Black-Large", "color": "2", "size": "32"}]}
+    report = match_existing(
+        FakeClient(_COLORS, _FIT_SIZES, items),
+        [_style("X1", _sku("X1", "Black", "Black", "L", "k1"),
+                _sku("X1", "Black", "Black", "LL", "k2"))])
+    assert [r.ns_id for r in report.rows] == ["43", None]
+
+
 # --- confirmed colour pairings (Andy, 2026-11-23) ---------------------------
 
 _PAIR_COLORS = [{"id": "723", "name": "Cardinal", "abbreviation": ""},
