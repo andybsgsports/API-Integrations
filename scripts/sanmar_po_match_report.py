@@ -49,11 +49,12 @@ from pricing_ownership import VENDOR_SANMAR
 from sanmar_ws_probe import WS_BASE, _call, _creds, _tag
 
 from sanmar_netsuite.config import get_config
-from sanmar_netsuite.netsuite.adopt import OptionMaps, match_existing
+from sanmar_netsuite.netsuite.adopt import OptionMaps, color_key, match_existing
 from sanmar_netsuite.netsuite.client import NetSuiteClient
 from sanmar_netsuite.sanmar import constants as C
 from sanmar_netsuite.sanmar.parsers import parse_styles
 from sanmar_netsuite.sanmar.sftp_client import SanMarSftp
+from sanmar_netsuite.transform.sizes import normalize_size
 
 LABEL = "PO MATCH REPORT"
 INVOICE_PATH = "/promostandards/InvoiceServiceBindingV1_0_0"
@@ -244,6 +245,71 @@ def pair(items: list, pos: dict[str, list[tuple[int, str]]],
     return rows
 
 
+STYLE_MISSING = "Style Is Not In The Sanmar Feed"
+SIZE_PROBLEM = "Color Is In The Feed Under The Same Name; The Size Does Not Line Up"
+COLOR_PROBLEM = "Color Name Is Not In The Feed For This Style"
+
+
+def diagnose(items: list, feed: dict[str, dict[str, tuple[str, list[str]]]],
+             color_name: dict[str, str], size_name: dict[str, str]) -> list[dict]:
+    """Why each unmatched item really is unmatched.
+
+    "Colour not matched" in the link report only means no item of that colour
+    matched in its style. That is also what happens when the colour is fine
+    and every size fails to line up (long and tall styles, production
+    2026-11-30: SP24LONG Black was Sanmar's Black). This tells the two apart.
+
+    ``feed`` is style -> colour key -> (Sanmar colour name, feed sizes).
+    """
+    out = []
+    for item in items:
+        ns_color = color_name.get(item.color_id, item.color_id)
+        colors = feed.get(item.style)
+        if colors is None:
+            why, same, sizes = STYLE_MISSING, "", []
+        elif color_key(ns_color) in colors:
+            same, sizes = colors[color_key(ns_color)]
+            why = SIZE_PROBLEM
+        else:
+            why, same, sizes = COLOR_PROBLEM, "", []
+        out.append({
+            "style": item.style, "ns_id": item.ns_id, "itemid": item.itemid,
+            "ns_color": ns_color,
+            "ns_size": size_name.get(item.size_id, item.size_id),
+            "diagnosis": why, "feed_color": same, "feed_sizes": sizes,
+            "feed_colors": sorted(c for c, _s in colors.values()) if colors else [],
+        })
+    return out
+
+
+def feed_index(styles: list) -> dict[str, dict[str, tuple[str, list[str]]]]:
+    out: dict[str, dict[str, tuple[str, list[str]]]] = {}
+    for style in styles:
+        colors = out.setdefault(style.style, {})
+        for sku in style.skus:
+            name, sizes = colors.setdefault(color_key(sku.color_name),
+                                            (sku.color_name, []))
+            size = normalize_size(sku.size)
+            if size not in sizes:
+                sizes.append(size)
+    return out
+
+
+def write_diagnosis(rows: list[dict], out_dir: Path) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    p = out_dir / "sanmar_link_po_match_diagnosis.csv"
+    with p.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["Style", "NetSuite Item Id", "NetSuite Item", "BSG Color",
+                    "BSG Size", "Why It Is Unmatched", "Sanmar Color With The Same Name",
+                    "Sanmar Sizes For That Color", "Sanmar Colors For The Style"])
+        for r in rows:
+            w.writerow([r["style"], r["ns_id"], r["itemid"], r["ns_color"],
+                        r["ns_size"], r["diagnosis"], r["feed_color"],
+                        "; ".join(r["feed_sizes"]), "; ".join(r["feed_colors"][:60])])
+    return p
+
+
 def write_csvs(rows: list[dict], items: list, pos: dict, color_name: dict,
                out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -345,6 +411,13 @@ def main() -> int:
 
     for path in write_csvs(rows, items, pos, color_name, Path("data")):
         print(f"wrote {path}")
+
+    why_rows = diagnose(items, feed_index(styles), color_name, a["size_name"])
+    why = Counter(r["diagnosis"] for r in why_rows)
+    print(f"{LABEL}: why the {len(why_rows):,} items are unmatched:")
+    for reason in (COLOR_PROBLEM, SIZE_PROBLEM, STYLE_MISSING):
+        print(f"{LABEL}:   {reason}: {why[reason]:,}")
+    print(f"wrote {write_diagnosis(why_rows, Path('data'))}")
     print(f"{LABEL}: read-only, nothing was written to NetSuite or Sanmar")
     return 0
 

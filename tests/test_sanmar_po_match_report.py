@@ -140,3 +140,18 @@ def test_po_match_runs_only_on_request():
     assert "po-match" not in vp.PHASES
     assert "po-match" in vp.ON_REQUEST_PHASES
     assert vp.PIPELINES["sanmar"]["po-match"] == ["scripts/sanmar_po_match_report.py"]
+
+
+def test_diagnosis_tells_a_size_problem_from_a_color_problem():
+    feed = {"SP24LONG": {"black": ("Black", ["Large Long", "X-Large Long"])},
+            "PC450": {"cardinal red": ("Cardinal Red", ["Small"])}}
+    items = [_item("1", "SP24LONG", "20", "10"), _item("2", "PC450", "7", "10"),
+             _item("3", "GONE", "7", "10")]
+    names = {"20": "Black", "7": "Cardinal"}
+    rows = {r["ns_id"]: r for r in pm.diagnose(items, feed, names, {"10": "Large"})}
+    assert rows["1"]["diagnosis"] == pm.SIZE_PROBLEM
+    assert rows["1"]["feed_sizes"] == ["Large Long", "X-Large Long"]
+    assert rows["1"]["ns_size"] == "Large"
+    assert rows["2"]["diagnosis"] == pm.COLOR_PROBLEM
+    assert rows["2"]["feed_colors"] == ["Cardinal Red"]
+    assert rows["3"]["diagnosis"] == pm.STYLE_MISSING
