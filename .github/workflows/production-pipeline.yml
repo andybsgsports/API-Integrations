@@ -1,5 +1,8 @@
 name: Production Vendor Pipeline (manual)
 
+# The daily run is named so the once-a-day guard below can find it.
+run-name: ${{ (github.event_name == 'schedule' || inputs.daily == 'true') && 'Daily Sanmar Update' || 'Production Vendor Pipeline (manual)' }}
+
 # Runs ONE vendor step against the PRODUCTION NetSuite account (11319665).
 # There is no chain to the next vendor, and item-lifecycle is never started
 # from here.
@@ -24,6 +27,7 @@ name: Production Vendor Pipeline (manual)
 permissions:
   contents: read
   issues: write
+  actions: read
 
 on:
   schedule:
@@ -71,6 +75,10 @@ on:
         description: "Parallel writes to NetSuite (this integration is allowed 4 at once; 2 leaves half for staff and other integrations)"
         required: false
         default: "2"
+      daily:
+        description: "true = this is the daily Sanmar update (what the NetSuite scheduled script sends). Every other input is ignored: Sanmar, update only, live, no item cap, once a day."
+        required: false
+        default: ""
 
 # Production has its own queue: it must not wait behind, or be cancelled by,
 # sandbox runs, and two production writers must never overlap.
@@ -79,7 +87,47 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Once a day (Andy, 2026-12-01). GitHub's own schedule starts hours late or
+  # not at all, so a NetSuite scheduled script starts the daily run instead
+  # (docs/DAILY_RUN_TRIGGER.md). This job makes sure that two starters, or a
+  # late one, can never run the daily update twice: a daily run does nothing
+  # when another daily run already did the work in the last 18 hours.
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_DAILY: ${{ github.event_name == 'schedule' || inputs.daily == 'true' }}
+          REPO: ${{ github.repository }}
+          THIS_RUN: ${{ github.run_id }}
+        run: |
+          if [ "$IS_DAILY" != "true" ]; then
+            echo "go=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          since=$(date -u -d '18 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          # Earlier daily runs in the window. A run that this guard skipped
+          # also finishes "success", so look at its pipeline job: only a run
+          # whose pipeline job succeeded did the work. If the lookup itself
+          # fails, the step fails and nothing runs (fail closed, loudly).
+          ids=$(gh api "repos/$REPO/actions/workflows/production-pipeline.yml/runs?per_page=50&created=%3E%3D$since" \
+                --jq ".workflow_runs[] | select(.display_title == \"Daily Sanmar Update\" and (.id|tostring) != \"$THIS_RUN\") | .id")
+          for id in $ids; do
+            did=$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                  --jq '[.jobs[] | select(.name == "pipeline" and (.conclusion == "success" or .status != "completed"))] | length')
+            if [ "$did" != "0" ]; then
+              echo "::notice::Daily Sanmar update already ran or is running (run $id) in the last 18 hours. Nothing to do."
+              echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          done
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
   pipeline:
+    needs: guard
+    if: needs.guard.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -106,13 +154,20 @@ jobs:
           MAX_ITEMS_IN: ${{ github.event.inputs.max_items }}
           HAS_PROD_SECRETS: ${{ secrets.NETSUITE_PROD_ACCOUNT_ID != '' && secrets.NETSUITE_PROD_CONSUMER_KEY != '' && secrets.NETSUITE_PROD_CONSUMER_SECRET != '' && secrets.NETSUITE_PROD_TOKEN_ID != '' && secrets.NETSUITE_PROD_TOKEN_SECRET != '' }}
           HAS_MATRIX_IDS: ${{ (vars.NETSUITE_PROD_MATRIX_SCRIPT_ID != '' || secrets.NETSUITE_PROD_MATRIX_SCRIPT_ID != '') && (vars.NETSUITE_PROD_MATRIX_DEPLOY_ID != '' || secrets.NETSUITE_PROD_MATRIX_DEPLOY_ID != '') }}
+          DAILY_IN: ${{ github.event.inputs.daily }}
+          PRICE_HOLD_IN: ${{ github.event.inputs.price_hold_override }}
         run: |
-          if [ "$EVENT" = "schedule" ]; then
+          if [ "$EVENT" = "schedule" ] || [ "$DAILY_IN" = "true" ]; then
             # The daily run is fixed: Sanmar, update only, live, no item cap.
-            # A schedule carries no inputs, so nothing here can be widened
-            # to another vendor or to the create step without a code change.
+            # Whatever else was sent with it is ignored, so the daily starter
+            # cannot be widened to another vendor or to the create step
+            # without a code change.
             VENDOR_IN="sanmar"; PHASES_IN="update"
             MODE="live"; CONFIRM="LIVE"; MAX_ITEMS_IN="0"
+            if [ -n "$PRICE_HOLD_IN" ]; then
+              echo "::error::The daily run never releases a price hold. Start a manual run for that. Nothing was run."
+              exit 1
+            fi
           fi
           if [ "$HAS_PROD_SECRETS" != "true" ]; then
             echo "::error::One or more NETSUITE_PROD_* secrets are missing. Add all five in Settings > Secrets and variables > Actions. Nothing was run."
