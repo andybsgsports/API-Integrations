@@ -35,7 +35,7 @@ from run_status import exit_code
 from momentec_netsuite.config import get_config as mtec_config
 from momentec_netsuite.feeds import parse_product_data
 from sanmar_netsuite.config import get_config as ns_config
-from sanmar_netsuite.netsuite.client import NetSuiteClient
+from sanmar_netsuite.netsuite.client import NetSuiteClient, is_rate_limited
 from sanmar_netsuite.netsuite.repository import _sql_escape
 from sanmar_netsuite.netsuite.soap_files import create_folder_soap, upload_from_url_soap
 from sanmar_netsuite.sanmar import constants as C
@@ -354,7 +354,7 @@ def main() -> int:
 
     def _on_err(rid: str, exc: Exception) -> None:
         _fail_shown[0] += 1
-        if "429" not in str(exc):
+        if not is_rate_limited(exc):
             _fail_other[0] += 1
         if _fail_shown[0] <= 10:
             detail = getattr(exc, "payload", "")

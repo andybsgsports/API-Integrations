@@ -36,7 +36,7 @@ from pricing_ownership import (
 from run_status import exit_code, leg_deadline, past_deadline
 
 from sanmar_netsuite.config import get_config
-from sanmar_netsuite.netsuite.client import NetSuiteClient
+from sanmar_netsuite.netsuite.client import NetSuiteClient, is_rate_limited
 
 VENDOR_IDS = {
     "sanmar": VENDOR_SANMAR,
@@ -165,7 +165,7 @@ def restlet_prices(client, ns_cfg, priced: list[dict], deadline: float | None,
                     _tally(fut.result())
                 except Exception as exc:  # noqa: BLE001 - one batch, keep going
                     failed += len(batch)
-                    if "429" not in str(exc):
+                    if not is_rate_limited(exc):
                         other += len(batch)
                     shown[0] += 1
                     if shown[0] <= 10:
@@ -263,7 +263,7 @@ def main() -> int:
 
     def _on_err(rid: str, exc: Exception) -> None:
         shown[0] += 1
-        if "429" not in str(exc):
+        if not is_rate_limited(exc):
             other[0] += 1
         if shown[0] <= 10:
             print(f"  FAILED item {rid}: {str(exc)[:150]} "

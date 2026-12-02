@@ -32,7 +32,7 @@ from run_status import exit_code, print_field_counts, rotated
 from warehouse_fields import SANMAR_QTY_FIELDS, SANMAR_WHSE_FIELDS
 
 from sanmar_netsuite.config import get_config
-from sanmar_netsuite.netsuite.client import NetSuiteClient
+from sanmar_netsuite.netsuite.client import NetSuiteClient, is_rate_limited
 from sanmar_netsuite.netsuite.feed_seen import FIELDS as SEEN_FIELDS
 from sanmar_netsuite.netsuite.feed_seen import stamp
 from sanmar_netsuite.netsuite.repository import _sql_escape
@@ -592,7 +592,7 @@ def main() -> int:
 
     def _on_err(rid: str, exc: Exception) -> None:
         _fail_shown[0] += 1
-        if "429" not in str(exc):
+        if not is_rate_limited(exc):
             _fail_other[0] += 1
         if _fail_shown[0] <= 10:
             detail = getattr(exc, "payload", "")

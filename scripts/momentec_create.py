@@ -78,7 +78,7 @@ from momentec_netsuite.feeds import parse_product_data
 from momentec_netsuite.models import MomentecSku
 from sanmar_netsuite.config import get_config as ns_config
 from sanmar_netsuite.netsuite.adopt import COLOR_FIELD, SIZE_FIELD, OptionMaps
-from sanmar_netsuite.netsuite.client import NetSuiteClient
+from sanmar_netsuite.netsuite.client import NetSuiteClient, is_rate_limited
 from sanmar_netsuite.netsuite.matrix_options import (
     COLOR_LIST,
     SIZE_LIST,
@@ -450,7 +450,7 @@ def with_retry(fn, *args, tries: int = 4, wait: float = 30.0):
         try:
             return fn(*args)
         except Exception as exc:  # noqa: BLE001
-            if attempt == tries or "429" not in str(exc):
+            if attempt == tries or not is_rate_limited(exc):
                 raise
             print(f"  NetSuite busy (429); waiting {wait:.0f}s "
                   f"(attempt {attempt} of {tries})", flush=True)

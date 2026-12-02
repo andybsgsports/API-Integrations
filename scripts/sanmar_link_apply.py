@@ -34,7 +34,7 @@ from sanmar_link_report import analyse, sanmar_vendor_items
 
 from sanmar_netsuite.config import get_config
 from sanmar_netsuite.netsuite.adopt import OptionMaps, match_existing
-from sanmar_netsuite.netsuite.client import NetSuiteClient
+from sanmar_netsuite.netsuite.client import NetSuiteClient, is_rate_limited
 from sanmar_netsuite.sanmar import constants as C
 from sanmar_netsuite.sanmar.parsers import parse_styles
 from sanmar_netsuite.sanmar.sftp_client import SanMarSftp
@@ -173,9 +173,9 @@ def main() -> int:
     other = [0]
 
     def _on_err(rid: str, exc: Exception) -> None:
-        if "429" not in str(exc):
+        if not is_rate_limited(exc):
             other[0] += 1
-        print(f"FAILED item {rid}: {str(exc)[:160]}")
+        print(f"FAILED item {rid}: {str(exc)[:400]}")
 
     done: list[dict] = []
     if allow_write:

@@ -20,7 +20,7 @@ from collections import Counter
 from run_status import exit_code
 
 from sanmar_netsuite.config import get_config
-from sanmar_netsuite.netsuite.client import NetSuiteClient
+from sanmar_netsuite.netsuite.client import NetSuiteClient, is_rate_limited
 
 CHUNK = 250
 
@@ -83,7 +83,7 @@ def main() -> int:
             written += 1
         except Exception as exc:  # noqa: BLE001
             failures += 1
-            if "429" in str(exc):
+            if is_rate_limited(exc):
                 fail_429 += 1
             if failures <= 10:
                 print(f"  FAILED parent {name_of.get(pid)} ({pid}): "
