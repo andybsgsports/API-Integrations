@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import csv
 import re
+import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,7 +58,8 @@ def split_color_size(itemid: str, style: str) -> tuple[str, str] | None:
     The parent item (``itemid == style``) and any oddly-named row return None.
     """
     prefix = f"{style}-"
-    if not itemid.startswith(prefix):
+    # Letter case of the style is ignored: staff type "Lpc54Ls-Navy-Small".
+    if not itemid.upper().startswith(prefix.upper()):
         return None
     rest = itemid[len(prefix):]
     for size in sorted(_KNOWN_SIZES, key=len, reverse=True):
@@ -336,24 +338,75 @@ class ReconcileReport:
         return "\n".join(lines)
 
 
+# One read per client (so per run), kept off the client object itself.
+_VENDOR_NAME_VARIANTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def vendor_name_variants(client) -> dict[str, list[str]]:
+    """Vendor Name / Code values that are not all capitals, by their capitals.
+
+    The feed's style is in capitals ("LPC54LS"); staff sometimes type it as
+    "Lpc54Ls". An exact match on ``vendorname`` then never finds the item, so
+    it is neither matched nor listed as unmatched (production, 2026-12-01:
+    189 unlinked Sanmar items in 73 styles). One read per run finds every
+    such spelling, so each style's lookup can ask for them by name and stay
+    an exact, indexed match. Unreadable -> no variants, the old behaviour.
+    """
+    try:
+        cached = _VENDOR_NAME_VARIANTS.get(client)
+    except TypeError:  # a client that cannot be weakly referenced
+        cached = None
+    if cached is not None:
+        return cached
+    out: dict[str, list[str]] = {}
+    try:
+        for r in client.suiteql(
+            "SELECT DISTINCT vendorname FROM item WHERE vendorname IS NOT NULL "
+            "AND vendorname <> UPPER(vendorname)"
+        ):
+            name = str(r.get("vendorname") or "")
+            if name.strip():
+                out.setdefault(name.strip().upper(), []).append(name)
+    except Exception as exc:  # noqa: BLE001 - report the gap, keep exact matching
+        print(f"NOTE: could not read mixed-case Vendor Name / Code values "
+              f"({str(exc)[:120]}); items typed in mixed case are not matched")
+    try:
+        _VENDOR_NAME_VARIANTS[client] = out
+    except TypeError:
+        pass
+    return out
+
+
+def _style_where(client, style: str) -> str:
+    """WHERE clause for a style's items: the style, plus other-case spellings."""
+    names = [style]
+    for other in vendor_name_variants(client).get(style.strip().upper(), []):
+        if other not in names:
+            names.append(other)
+    if len(names) == 1:
+        return f"vendorname = '{_sql_escape(style)}'"
+    return "vendorname IN (" + ", ".join(f"'{_sql_escape(n)}'" for n in names) + ")"
+
+
 def _fetch_style_items(client, style: str) -> list[dict]:
-    """All items whose vendorname equals the style, with option ids if readable."""
-    safe = _sql_escape(style)
+    """All items whose vendorname is the style in any letter case, with option
+    ids if readable."""
+    where = _style_where(client, style)
     try:
         return client.suiteql(
             f"SELECT id, itemid, {COLOR_FIELD} AS color, {SIZE_FIELD} AS size, "
-            f"upccode, isinactive, parent FROM item WHERE vendorname = '{safe}'"
+            f"upccode, isinactive, parent FROM item WHERE {where}"
         )
     except Exception:  # noqa: BLE001 - extra columns unreadable -> core only
         pass
     try:
         return client.suiteql(
             f"SELECT id, itemid, {COLOR_FIELD} AS color, {SIZE_FIELD} AS size "
-            f"FROM item WHERE vendorname = '{safe}'"
+            f"FROM item WHERE {where}"
         )
     except Exception:  # noqa: BLE001 - option fields unreadable -> names only
         return client.suiteql(
-            f"SELECT id, itemid FROM item WHERE vendorname = '{safe}'"
+            f"SELECT id, itemid FROM item WHERE {where}"
         )
 
 
@@ -399,7 +452,7 @@ def match_existing(
                 inactive=str(r.get("isinactive") or "").upper() in {"T", "TRUE"},
             )
             parsed = split_color_size(itemid, style.style)
-            if itemid == style.style and not r.get("parent"):
+            if itemid.strip().upper() == style.style.strip().upper() and not r.get("parent"):
                 # The style's own parent item. It can carry a colour and a
                 # size too, and must never be the item a feed SKU links to.
                 others.append(rid)

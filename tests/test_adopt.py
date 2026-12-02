@@ -361,3 +361,71 @@ def test_confirmed_pairing_matches_only_in_its_style(tmp_path):
 def test_shipped_pairings_file_loads():
     from sanmar_netsuite.netsuite.adopt import load_confirmed_pairings
     assert load_confirmed_pairings()[("PC450", "cardinal red")] == "Cardinal"
+
+
+class CaseClient(FakeClient):
+    """NetSuite as it is: Vendor Name / Code matches exactly, letter case included."""
+
+    def __init__(self, rows_by_vendor_name, **kw) -> None:
+        super().__init__(**kw)
+        self.rows_by_vendor_name = rows_by_vendor_name
+        self.style_queries: list[str] = []
+
+    def suiteql(self, query: str, **_kw):
+        if "customlist_bsg_matrix_color" in query:
+            return self.colors
+        if "customlist_bsg_matrix_size" in query:
+            return self.sizes
+        if "SELECT DISTINCT vendorname" in query:
+            return [{"vendorname": n} for n in self.rows_by_vendor_name
+                    if n != n.upper()]
+        self.style_queries.append(query)
+        m = re.search(r"vendorname = '([^']*)'", query)
+        names = [m.group(1)] if m else re.findall(
+            r"'([^']*)'", query.split("vendorname IN", 1)[1])
+        out = []
+        for n in names:
+            out.extend(self.rows_by_vendor_name.get(n, []))
+        return out
+
+
+def test_vendor_name_typed_in_mixed_case_is_still_found():
+    # Production 2026-12-01: "Lpc54Ls" on the item, "LPC54LS" in the feed.
+    client = CaseClient({
+        "Lpc54Ls": [{"id": "7", "itemid": "Lpc54Ls-Navy-Small", "parent": "1"}],
+        "LPC54LS": [{"id": "8", "itemid": "LPC54LS-Navy-Large", "parent": "1"}],
+    })
+    style = _style("LPC54LS",
+                   _sku("LPC54LS", "Navy", "Navy", "S", "K1"),
+                   _sku("LPC54LS", "Navy", "Navy", "L", "K2"))
+    report = match_existing(client, [style], pairings={})
+    assert {r.unique_key: r.ns_id for r in report.matched} == {"K1": "7", "K2": "8"}
+
+
+def test_all_capitals_style_keeps_the_exact_lookup():
+    client = CaseClient({
+        "PC61": [{"id": "9", "itemid": "PC61-Navy-Small", "parent": "1"}],
+    })
+    style = _style("PC61", _sku("PC61", "Navy", "Navy", "S", "K1"))
+    report = match_existing(client, [style], pairings={})
+    assert [r.ns_id for r in report.matched] == ["9"]
+    assert all("vendorname = 'PC61'" in q for q in client.style_queries)
+
+
+def test_mixed_case_parent_item_is_never_the_match():
+    client = CaseClient(
+        {"St660": [
+            {"id": "1", "itemid": "St660", "color": "20", "size": "10", "parent": None},
+            {"id": "2", "itemid": "St660-Black-Small", "color": "20", "size": "10",
+             "parent": "1"},
+        ]},
+        colors=[{"id": "20", "name": "Black", "abbreviation": "Bk"}],
+        sizes=[{"id": "10", "name": "Small"}],
+    )
+    style = _style("ST660", _sku("ST660", "Black", "Black", "S", "K1"))
+    report = match_existing(client, [style], pairings={})
+    assert [r.ns_id for r in report.matched] == ["2"]
+
+
+def test_split_color_size_ignores_the_style_letter_case():
+    assert split_color_size("Lpc54Ls-Navy-Small", "LPC54LS") == ("Navy", "Small")
