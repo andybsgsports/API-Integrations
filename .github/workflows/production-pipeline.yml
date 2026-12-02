@@ -7,8 +7,9 @@ run-name: ${{ (github.event_name == 'schedule' || inputs.daily == 'true') && 'Da
 # There is no chain to the next vendor, and item-lifecycle is never started
 # from here.
 #
-# One schedule (Andy, 2026-11-28): the Sanmar UPDATE step runs live once a
-# day. It only updates items already linked to the Sanmar feed -- it never
+# One daily run (Andy, 2026-11-28): the Sanmar UPDATE step runs live once a
+# day, started at 1:00 AM Central by a NetSuite scheduled script (daily=true).
+# It only updates items already linked to the Sanmar feed -- it never
 # creates items. The price guard stays on with no override, so a large price
 # move is held for review instead of written, and Base Price is never lowered.
 # Everything else is manual dispatch only.
@@ -30,13 +31,11 @@ permissions:
   actions: read
 
 on:
-  schedule:
-    # 00:17 UTC. GitHub starts this repository's schedules about 8 to 9 hours
-    # late (the first run, set for 09:17 UTC, began 17:57 UTC = midday
-    # Central), so 00:17 UTC is meant to land around 3 AM Central. If GitHub
-    # ever runs it on time it starts at 6:17 PM Central (7:17 PM in summer),
-    # still outside the working day.
-    - cron: "17 0 * * *"
+  # No GitHub schedule (Andy, 2026-12-02). GitHub started this repository's
+  # schedule 8 to 16 hours late, in the middle of the working day, and that
+  # late run then made the once-a-day guard skip NetSuite's 1:00 AM start.
+  # The daily run is started only by the NetSuite scheduled script
+  # (docs/DAILY_RUN_TRIGGER.md), which sends daily=true.
   workflow_dispatch:
     inputs:
       vendor:

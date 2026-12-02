@@ -85,5 +85,8 @@ the Actions permission (403), or the branch or workflow file was renamed
 
 ## GitHub's Schedule
 
-The 00:17 UTC schedule stays in the workflow until the NetSuite trigger has
-run for a few days. With the guard it is harmless. Remove it after that.
+Removed on 12/2/2026. It started 8 to 16 hours late, in the middle of the
+working day, and that late run then made the guard skip NetSuite's 1:00 AM
+start the following night. NetSuite's scheduled script is the only starter of
+the daily run. If it ever has to be replaced, start a run by hand with
+`daily=true` until the replacement is in place.
