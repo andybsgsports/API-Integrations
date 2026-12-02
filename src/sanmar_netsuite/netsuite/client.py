@@ -12,6 +12,7 @@ Network calls retry with exponential backoff on transient errors.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 from urllib.parse import urlencode
@@ -55,13 +56,65 @@ def _internal_id_from_location(location: str) -> str:
     return location.rstrip("/").rsplit("/", 1)[-1]
 
 
+_REASON_LIMIT = 300
+
+
+def error_reasons(payload: Any) -> str:
+    """NetSuite's own reason(s) for refusing a request, as one short line.
+
+    A refusal carries ``o:errorDetails``: a list of ``{"detail": ...}``. The
+    title alone ("Bad Request") says nothing; the detail is what a person
+    needs ("You may not use duplicate accounts on an item.", production
+    2026-12-02). Anything that is not that shape gives "".
+    """
+    if not isinstance(payload, dict):
+        return ""
+    details = payload.get("o:errorDetails")
+    if not isinstance(details, list):
+        return ""
+    parts: list[str] = []
+    for d in details:
+        text = d.get("detail") if isinstance(d, dict) else None
+        if isinstance(text, str) and text.strip():
+            text = " ".join(text.split())
+            # Never carry a credential into a log, whatever NetSuite echoes.
+            text = re.sub(r"(?i)\b(bearer|basic)\s+\S+", r"\1 [removed]", text)
+            if text not in parts:
+                parts.append(text)
+    return " | ".join(parts)[:_REASON_LIMIT]
+
+
 class NetSuiteError(RuntimeError):
-    """Raised when NetSuite returns a non-success response."""
+    """Raised when NetSuite returns a non-success response.
+
+    ``str()`` is "NetSuite <status>: <title>: <NetSuite's reason>", so every
+    log line that prints the error shows why NetSuite refused. ``summary`` is
+    the part before the reason; use :func:`is_rate_limited` (not a search of
+    the text) to tell a 429, because a reason can contain any digits.
+    """
 
     def __init__(self, status: int, message: str, payload: Any = None) -> None:
-        super().__init__(f"NetSuite {status}: {message}")
+        self.summary = f"NetSuite {status}: {message}"
+        self.reasons = error_reasons(payload)
+        text = self.summary
+        if self.reasons and self.reasons not in text:
+            text = f"{text}: {self.reasons}"
+        super().__init__(text)
         self.status = status
         self.payload = payload
+
+
+def is_rate_limited(exc: BaseException) -> bool:
+    """True for NetSuite's "too many requests" (429) and nothing else.
+
+    For a :class:`NetSuiteError` this goes by the status, never by the text:
+    the reason NetSuite gives for an ordinary refusal can contain "429" (an
+    id, a UPC). For any other exception the old test on the text is kept.
+    """
+    status = getattr(exc, "status", None)
+    if isinstance(status, int):
+        return status == 429
+    return "429" in str(getattr(exc, "summary", None) or exc)
 
 
 class _RetryableHTTP(RuntimeError):
@@ -169,9 +222,15 @@ class NetSuiteClient:
             return {}
         try:
             detail = resp.json()
-            message = detail.get("title") or detail.get("o:errorDetails") or resp.text
         except ValueError:
             detail = resp.text
+        if isinstance(detail, dict):
+            # The title ("Bad Request") goes first; NetSuiteError adds the
+            # reason from o:errorDetails itself.
+            message = (detail.get("title")
+                       or (None if error_reasons(detail) else detail.get("o:errorDetails"))
+                       or getattr(resp, "reason", None) or resp.text or "refused")
+        else:
             message = resp.text
         raise NetSuiteError(resp.status_code, str(message), detail)
 
