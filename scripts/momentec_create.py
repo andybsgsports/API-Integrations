@@ -35,8 +35,8 @@ the feed's MSRP.
 ``CREATE_MAX_STYLES`` caps net-new styles per run and ``UPDATE_MAX_ITEMS``
 caps children added under existing parents (unset or 0 means the safe default
 of 500, never "no cap"). A few children NetSuite refuses are listed and do not
-fail the run; a failed parent, a failed call, or many refused children do. Honours ``SYNC_DRY_RUN``: a dry
-run reports exactly what it would create and writes nothing.
+fail the run; a failed parent, a failed call, or many refused children do.
+Honours ``SYNC_DRY_RUN``: a dry run reports exactly what it would create and writes nothing.
 """
 
 from __future__ import annotations
