@@ -247,8 +247,60 @@ def test_name_already_taken_is_a_skip_not_a_failure():
             matrix_script_id = matrix_deploy_id = "1"
 
     payloads = [{"externalId": f"MTEC-{i}", "itemId": f"I{i}"} for i in (1, 2, 3, 4)]
-    created, already, failures, taken, ids = mc.post_children(Client(), Cfg, payloads)
-    assert (created, already, failures, taken, ids) == (1, 1, 1, ["I2"], ["501"])
+    created, already, failures, taken, ids, call_f = mc.post_children(
+        Client(), Cfg, payloads)
+    assert (created, already, failures, taken, ids, call_f) == (
+        1, 1, 1, ["I2"], ["501"], 0)
+
+
+def test_netsuites_uniqueness_error_is_a_name_already_taken():
+    """Sandbox pilot 5, style 2434: this wording failed the whole run."""
+    class Client:
+        def call_restlet(self, *_a):
+            return {"results": [
+                {"externalId": "MTEC-1", "status": "error",
+                 "message": "Uniqueness error - there is already an item with "
+                            "that name or name/parent combination."},
+            ]}
+
+    class Cfg:
+        class netsuite:  # noqa: N801
+            matrix_script_id = matrix_deploy_id = "1"
+
+    out = mc.post_children(Client(), Cfg, [{"externalId": "MTEC-1",
+                                            "itemId": "2434-Black-Large"}])
+    assert out == (0, 0, 0, ["2434-Black-Large"], [], 0)
+
+
+def test_a_failed_call_is_counted_apart_from_a_refused_child():
+    class Client:
+        def call_restlet(self, *_a):
+            raise RuntimeError("timeout")
+
+    class Cfg:
+        class netsuite:  # noqa: N801
+            matrix_script_id = matrix_deploy_id = "1"
+
+    payloads = [{"externalId": f"MTEC-{i}", "itemId": f"I{i}"} for i in (1, 2)]
+    assert mc.post_children(Client(), Cfg, payloads) == (0, 0, 0, [], [], 2)
+
+
+@pytest.mark.parametrize("raw", [None, "", "0", "-5", "abc"])
+def test_children_under_existing_parents_are_never_uncapped(raw):
+    assert mc.adopt_cap(raw) == mc.DEFAULT_MAX_ADOPT_CHILDREN
+
+
+def test_a_typed_cap_is_used_as_typed():
+    assert mc.adopt_cap("25") == 25
+    assert mc.adopt_cap("6000") == 6000
+
+
+def test_a_few_refused_children_do_not_fail_the_run():
+    assert not mc.too_many_child_failures(7, 7600)     # pilot 5
+    assert not mc.too_many_child_failures(10, 40)
+    assert mc.too_many_child_failures(11, 40)
+    assert not mc.too_many_child_failures(76, 7600)    # 1%
+    assert mc.too_many_child_failures(77, 7600)
 
 
 def test_class_is_set_by_id_on_the_created_children(monkeypatch):
