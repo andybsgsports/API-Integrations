@@ -109,8 +109,36 @@ def test_class_from_category_and_item_name():
     "NBA NY KNICKS ROYAL/BT ORANGE", "PANTHER TEAL/BEIGE/PANTHER TEA",
     "GRAPH/SAFETY YELLOW (BA)", "BUCKHBUC",
 ])
-def test_abbreviated_or_cut_off_colours_are_flagged(color):
+def test_abbreviated_or_cut_off_colours_are_flagged(color, monkeypatch):
+    monkeypatch.setattr(mc, "approved_color_names", lambda: {})
     assert mc.abbreviated_color(color)
+
+
+def test_an_approved_full_name_is_used_and_no_longer_flagged(monkeypatch):
+    monkeypatch.setattr(mc, "approved_color_names", lambda: {
+        "BT. ORANGE/WHITE": "Burnt Orange/White",
+        "NBA PDX TRAILBLAZERS BK/RED": "NBA Portland Trail Blazers Black/Red"})
+    assert mc.abbreviated_color("BT. ORANGE/WHITE (BA)") == ""
+    assert mc.color_name("BT. ORANGE/WHITE (BA)") == "Burnt Orange/White"
+    # Extra spaces in the feed do not hide an approved name.
+    assert mc.color_name("NBA  PDX TRAILBLAZERS BK/RED") == (
+        "NBA Portland Trail Blazers Black/Red")
+    # Anything not approved is still skipped and listed.
+    assert mc.abbreviated_color("HG/LC/MS")
+    assert mc.color_name("NAVY/WHITE (BA)") == "Navy/White"
+
+
+def test_the_approved_names_file_is_clean():
+    mc.approved_color_names.cache_clear()
+    names = mc.approved_color_names()
+    assert names["BT. ORANGE/WHITE"] == "Burnt Orange/White"
+    assert names["COL BL/BLACK/WHITE"] == "Columbia Blue/Black/White"
+    for feed, name in names.items():
+        assert feed == " ".join(feed.upper().split())
+        assert name == name.strip() and name
+        # An approved name must itself be spelled out, or it defeats the point.
+        assert "." not in name.replace("J. Navy", "") and "Bt " not in name
+    assert "HG/LC/MS" not in names
 
 
 @pytest.mark.parametrize("color", [
