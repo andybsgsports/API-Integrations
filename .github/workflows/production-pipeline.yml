@@ -282,6 +282,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      - name: Attach the Momentec skipped lists
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: momentec-create-report
+          path: data/momentec_create_*.csv
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Attach the price move list
         if: always()
         uses: actions/upload-artifact@v4
