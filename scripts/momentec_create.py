@@ -319,6 +319,11 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
     # Children whose colour or size has a confirmed pairing, by the FEED's
     # names for them. Only paired items are in here.
     paired_index: dict[tuple[str, str], str] = {}
+    # Inactive paired children, and the feed colour/size pairs some item has
+    # been matched to: an inactive item whose pair is already covered by
+    # another item is an old duplicate and does not hold the style up.
+    inactive_paired: dict[str, tuple[str, str]] = {}
+    covered: set[tuple[str, str]] = set()
     children: set[str] = set()
     parent_rows: list[str] = []
     parents_of_children: set[str] = set()
@@ -343,8 +348,10 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
                     feed_c = pairs.get("color", {}).get(mine_c)
                     feed_s = pairs.get("size", {}).get(mine_s)
                     if mine_c and mine_s and (feed_c or feed_s):
-                        paired_index.setdefault(
-                            (feed_c or mine_c, feed_s or mine_s), rid)
+                        key = (feed_c or mine_c, feed_s or mine_s)
+                        paired_index.setdefault(key, rid)
+                        if str(r.get("isinactive") or "") == "T":
+                            inactive_paired[rid] = key
         else:
             parent_rows.append(rid)
     # The parent is whichever item the existing children sit under. It often
@@ -382,6 +389,9 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
                 normalize_option_name(normalize_size(sku.size))))
         if hit:
             claimed.add(hit)
+            if inactive_paired:
+                covered.add((normalize_option_name(color_name(sku.color)),
+                             normalize_option_name(normalize_size(sku.size))))
         elif creatable(sku, statuses):
             missing.append(sku)
 
@@ -397,6 +407,7 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
                            else f"{len(parents)} parent item(s) carry this "
                                 f"vendor code and none has children")}
     unclaimed = children - claimed
+    unclaimed -= {rid for rid, key in inactive_paired.items() if key in covered}
     if unclaimed:
         names = sorted(str(r.get("itemid") or r["id"]) for r in rows
                        if str(r["id"]) in unclaimed)
