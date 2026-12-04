@@ -171,6 +171,15 @@ jobs:
           python scripts/vendor_pipeline.py \
             --vendor "$VENDOR" --phases "$PHASES"
 
+      - name: Attach the Momentec skipped lists
+        if: always() && env.VENDOR == 'momentec'
+        uses: actions/upload-artifact@v4
+        with:
+          name: momentec-create-report
+          path: data/momentec_create_*.csv
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Dispatch the next vendor in the chain
         # Runs even if this vendor had failures: every phase is diff-aware, so
         # stopping the whole chain over one vendor's partial failure would cost

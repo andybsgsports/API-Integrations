@@ -41,6 +41,7 @@ Honours ``SYNC_DRY_RUN``: a dry run reports exactly what it would create and wri
 
 from __future__ import annotations
 
+import csv
 import html
 import os
 import re
@@ -303,6 +304,9 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
         return {"kind": "complete", "reason": "", "missing": [], "parent_id": None}
     if len(parents) != 1:
         return {"kind": "skip", "missing": missing, "parent_id": None,
+                "why": ("Items Under More Than One Parent" if children
+                        else "No Single Parent"),
+                "unclaimed": [],
                 "reason": (f"its existing items sit under {len(parents)} "
                            f"different parents" if children
                            else f"{len(parents)} parent item(s) carry this "
@@ -313,6 +317,10 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
                        if str(r["id"]) in unclaimed)
         shown = ", ".join(names[:3]) + (" ..." if len(names) > 3 else "")
         return {"kind": "skip", "missing": missing, "parent_id": None,
+                "why": "Existing Items Not In The Feed",
+                "unclaimed": sorted(
+                    (r for r in rows if str(r["id"]) in unclaimed),
+                    key=lambda r: str(r.get("itemid") or r["id"])),
                 "reason": f"{len(unclaimed)} existing item(s) could not be "
                           f"matched to the feed: {shown}"}
     return {"kind": "adopt", "reason": "", "missing": missing,
@@ -332,8 +340,11 @@ def fetch_style_items(client, tokens: list[str]) -> dict[str, list[dict]]:
         chunk = tokens[i:i + 40]
         in_list = ", ".join(f"'{_sql_escape(t)}'" for t in chunk)
         for r in client.suiteql(
-            f"SELECT id, itemid, parent, vendorname, {COLOR_FIELD} AS color, "
-            f"{SIZE_FIELD} AS size FROM item WHERE vendorname IN ({in_list})"
+            f"SELECT id, itemid, parent, vendorname, isinactive, "
+            f"{COLOR_FIELD} AS color, {SIZE_FIELD} AS size, "
+            f"BUILTIN.DF({COLOR_FIELD}) AS color_name, "
+            f"BUILTIN.DF({SIZE_FIELD}) AS size_name "
+            f"FROM item WHERE vendorname IN ({in_list})"
         ):
             key = by_upper.get(str(r.get("vendorname") or "").upper())
             if key is not None:
@@ -595,6 +606,56 @@ def _upcs_on_file(client, skus: list[MomentecSku]) -> set[str]:
     return found
 
 
+STYLE_REPORT = "momentec_create_skipped_styles.csv"
+SKU_REPORT = "momentec_create_skipped_skus.csv"
+
+
+def style_report_rows(token: str, plan: dict, skus: list[MomentecSku],
+                      why: str = "") -> list[list[object]]:
+    """Rows for the skipped-styles report: one per existing item the feed
+    could not explain, or one for the style when there is no such item."""
+    first = skus[0] if skus else None
+    name = title_case(first.name) if first else ""
+    brand = BRAND_NAMES.get(first.brand, first.brand) if first else ""
+    feed_colors = "; ".join(sorted({color_name(k.color) for k in skus}))
+    feed_sizes = "; ".join(dict.fromkeys(normalize_size(k.size) for k in skus))
+    head = [token, name, brand, why or plan.get("why", ""),
+            len(plan.get("missing") or [])]
+    tail = [feed_colors, feed_sizes]
+    items = plan.get("unclaimed") or []
+    if not items:
+        return [head + ["", "", "", "", ""] + tail]
+    return [head + [r.get("id", ""), r.get("itemid", ""),
+                    r.get("color_name") or r.get("color") or "",
+                    r.get("size_name") or r.get("size") or "",
+                    "Yes" if str(r.get("isinactive") or "") == "T" else "No"]
+            + tail for r in items]
+
+
+def write_reports(out_dir: Path, style_rows: list[list[object]],
+                  sku_rows: list[list[object]]) -> list[Path]:
+    """Write the full skipped lists (the log shows only the first few)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for name, header, rows in (
+        (STYLE_REPORT,
+         ["Style", "Item Name", "Brand", "Why Skipped", "Feed SKUs Not Added",
+          "NetSuite Item Id", "NetSuite Item", "BSG Color", "BSG Size",
+          "Inactive", "Feed Colors For This Style", "Feed Sizes For This Style"],
+         style_rows),
+        (SKU_REPORT,
+         ["Style", "Feed SKU", "Feed Color", "Feed Size", "Why Skipped"],
+         sku_rows),
+    ):
+        path = out_dir / name
+        with path.open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(header)
+            w.writerows(rows)
+        paths.append(path)
+    return paths
+
+
 def _show(title: str, lines: list[str]) -> None:
     if not lines:
         return
@@ -656,6 +717,8 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
     posted_adopt = 0
     skipped_styles: list[str] = []
     skipped_skus: list[str] = []
+    style_report: list[list[object]] = []
+    sku_report: list[list[object]] = []
     new_colors: Counter[str] = Counter()
     abbreviated: Counter[str] = Counter()
     new_sizes: Counter[str] = Counter()
@@ -676,8 +739,12 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
             skipped_styles.append(
                 f"style {token}: {plan['reason']} "
                 f"({len(plan['missing'])} SKU(s) not added)")
+            style_report += style_report_rows(token, plan, skus)
             continue
         if kind == "new" and token.upper() in names_taken:
+            style_report += style_report_rows(
+                token, plan, skus,
+                "Style Number Already Used As An Item Name")
             skipped_styles.append(
                 f"style {token}: an item is already named {token} but does not "
                 f"carry it as Vendor Name/Code ({len(plan['missing'])} SKU(s) "
@@ -702,6 +769,7 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
         for sku in plan["missing"]:
             color, size = color_name(sku.color), normalize_size(sku.size)
             why = abbreviated_color(sku.color)
+            before = len(skipped_skus)
             if (sku.gtin and sku.gtin in on_file) or (sku.upc and sku.upc in on_file):
                 skipped_skus.append(f"{sku.item_sku}: its UPC is already on another item")
             elif why and not on_list(resolver, COLOR_LIST, color):
@@ -718,6 +786,10 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
                     f"{sku.item_sku}: size {size!r} is inactive on the BSG list")
             else:
                 todo.append(sku)
+            if len(skipped_skus) > before:
+                sku_report.append([
+                    token, sku.item_sku, clean_color(sku.color), size,
+                    skipped_skus[-1].split(": ", 1)[-1]])
         if kind == "adopt" and max_children:
             todo = todo[:max_children - posted_adopt]
         if not todo:
@@ -803,7 +875,11 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
         child_failures += f
         failures += call_f
         skipped_skus += [f"{n}: an item with that name already exists" for n in taken]
+        sku_report += [[token, n, "", "", "an item with that name already exists"]
+                       for n in taken]
 
+    for path in write_reports(Path("data"), style_report, sku_report):
+        print(f"full list written: {path}")
     _show("styles skipped", skipped_styles)
     _show("SKUs skipped", skipped_skus)
     for label, counter in (("colour", new_colors), ("size", new_sizes)):

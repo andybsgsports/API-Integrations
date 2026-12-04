@@ -403,3 +403,32 @@ def test_a_legacy_child_without_option_values_blocks_its_style():
                      "color": None, "size": None}]
     plan = mc.plan_style([sku()], rows, FakeOptions(), {"20"})
     assert plan["kind"] == "skip" and plan["reason"].endswith(": 1234-BLK")
+
+
+def test_a_skipped_style_reports_each_item_the_feed_cannot_explain(tmp_path):
+    plan = {"kind": "skip", "why": "Existing Items Not In The Feed",
+            "missing": [object(), object()],
+            "unclaimed": [{"id": 7, "itemid": "100-Kelly Green-Large",
+                           "color_name": "Kelly Green", "size_name": "Large",
+                           "isinactive": "F"}]}
+    skus = [sku(color="NAVY", size="S"), sku(color="WHITE", size="M")]
+    rows = mc.style_report_rows("100", plan, skus)
+    assert len(rows) == 1
+    assert rows[0][0] == "100"
+    assert rows[0][3:10] == ["Existing Items Not In The Feed", 2, 7,
+                             "100-Kelly Green-Large", "Kelly Green", "Large", "No"]
+    assert rows[0][10] == "Navy; White"
+
+    paths = mc.write_reports(tmp_path, rows, [["100", "100.1.S", "NAVY", "Small",
+                                              "colour 'X' is cut off in the feed"]])
+    assert [p.name for p in paths] == [mc.STYLE_REPORT, mc.SKU_REPORT]
+    text = paths[0].read_text(encoding="utf-8")
+    assert "Why Skipped" in text and "100-Kelly Green-Large" in text
+
+
+def test_a_style_skipped_with_no_unmatched_item_still_gets_one_row():
+    plan = {"kind": "skip", "why": "Items Under More Than One Parent",
+            "missing": [object()], "unclaimed": []}
+    rows = mc.style_report_rows("1566", plan, [sku()])
+    assert len(rows) == 1 and rows[0][3] == "Items Under More Than One Parent"
+    assert rows[0][5:10] == ["", "", "", "", ""]
