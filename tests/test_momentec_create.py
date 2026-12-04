@@ -524,3 +524,32 @@ def test_the_confirmed_pairings_file_is_clean():
     for style, kinds in pairs.items():
         assert style == style.strip().upper()
         assert set(kinds) == {"color", "size"}
+
+
+def test_an_inactive_duplicate_of_a_matched_item_does_not_hold_the_style():
+    # 901 is the live Navy/Small. 902 is an old inactive copy named
+    # "Youth Small" that a pairing ties to the same feed size. The feed's
+    # Navy/Small is covered by 901, so 902 must not block the style.
+    norm = mc.normalize_option_name
+    pairs = {"color": {}, "size": {norm("Youth Small"): norm("Small")}}
+    live = {"id": "901", "itemid": "x", "color": "11", "size": "21",
+            "parent": "900", "color_name": "Navy", "size_name": "Small"}
+    old = {"id": "902", "itemid": "y", "color": "11", "size": "96",
+           "parent": "900", "color_name": "Navy", "size_name": "Youth Small",
+           "isinactive": "T"}
+    skus = [sku(), sku(size="M")]
+    plan = mc.plan_style(skus, [PARENT, live, old], FakeOptions(), {"20"},
+                         None, pairs)
+    assert plan["kind"] == "adopt"
+    assert [s.size for s in plan["missing"]] == ["M"]
+
+    # The same copy, still ACTIVE, keeps holding the style: two live items
+    # for one colour and size is for a person to sort out.
+    active = dict(old, isinactive="F")
+    plan = mc.plan_style(skus, [PARENT, live, active], FakeOptions(), {"20"},
+                         None, pairs)
+    assert plan["kind"] == "skip"
+
+    # And an inactive item with no pairing still holds it.
+    plan = mc.plan_style(skus, [PARENT, live, old], FakeOptions(), {"20"})
+    assert plan["kind"] == "skip"
