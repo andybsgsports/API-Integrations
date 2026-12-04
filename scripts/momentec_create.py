@@ -33,8 +33,10 @@ Goods, Manufacturer = the brand, Preferred Vendor = Momentec, Base Price =
 the feed's MSRP.
 
 ``CREATE_MAX_STYLES`` caps net-new styles per run and ``UPDATE_MAX_ITEMS``
-caps children added under existing parents. Honours ``SYNC_DRY_RUN``: a dry
-run reports exactly what it would create and writes nothing.
+caps children added under existing parents (unset or 0 means the safe default
+of 500, never "no cap"). A few children NetSuite refuses are listed and do not
+fail the run; a failed parent, a failed call, or many refused children do.
+Honours ``SYNC_DRY_RUN``: a dry run reports exactly what it would create and writes nothing.
 """
 
 from __future__ import annotations
@@ -92,6 +94,23 @@ RESTLET_BATCH = 25
 EXTERNAL_PREFIX = "MTEC-"
 #: Cap on named lines per skip reason, so the report stays readable.
 LIST_MAX = 40
+#: Children added under existing parents when the run names no cap
+#: (``UPDATE_MAX_ITEMS`` unset or 0). The 2026-11-28 sandbox pilot was asked
+#: for 25 styles and added 6,180 children on this path because 0 meant "no
+#: cap"; here 0 means "the safe default", and a bigger number must be typed.
+DEFAULT_MAX_ADOPT_CHILDREN = 500
+#: A few children NetSuite refuses do not fail the run: they are listed, the
+#: rest of the run stands, and the next run tries them again. More than this
+#: many (or this share of the children posted) means something is wrong.
+MAX_TOLERATED_CHILD_FAILURES = 10
+MAX_TOLERATED_CHILD_SHARE = 0.01
+#: NetSuite's ways of saying "an item already has that name".
+NAME_TAKEN_PHRASES = (
+    "already exists",
+    "uniquely identify",
+    "uniqueness error",
+    "already an item with that name",
+)
 
 #: Short tokens that are real words, not abbreviations.
 _SHORT_WORDS = {"RED", "TAN", "SKY", "HOT", "ICE", "ASH", "JET", "OAT", "NBA"}
@@ -458,16 +477,39 @@ def with_retry(fn, *args, tries: int = 4, wait: float = 30.0):
     return None
 
 
+def adopt_cap(raw: str | None) -> int:
+    """Cap on children added under existing parents for this run.
+
+    A positive ``UPDATE_MAX_ITEMS`` is used as typed. Unset, 0 or unreadable
+    gives ``DEFAULT_MAX_ADOPT_CHILDREN``: this path is never uncapped.
+    """
+    try:
+        value = int(raw or "0")
+    except ValueError:
+        value = 0
+    return value if value > 0 else DEFAULT_MAX_ADOPT_CHILDREN
+
+
+def too_many_child_failures(child_failures: int, attempted: int) -> bool:
+    """Do the refused children add up to a broken run, not a few bad items?"""
+    allowed = max(MAX_TOLERATED_CHILD_FAILURES,
+                  int(attempted * MAX_TOLERATED_CHILD_SHARE))
+    return child_failures > allowed
+
+
 def post_children(client, cfg, payloads: list[dict]
-                  ) -> tuple[int, int, int, list[str], list[str]]:
+                  ) -> tuple[int, int, int, list[str], list[str], int]:
     """Post payloads through the matrix RESTlet.
 
-    Returns ``(created, already_present, failures, name_taken, ids)`` where
-    ``ids`` are the internal ids of the items created or updated. An existing
-    option combination is idempotency; an item name that is already taken is a
-    skip for the list (Andy, 2026-11-12), not a failure.
+    Returns ``(created, already_present, failures, name_taken, ids,
+    call_failures)`` where ``ids`` are the internal ids of the items created
+    or updated. ``failures`` counts single children NetSuite refused;
+    ``call_failures`` counts children in a batch whose whole call failed (a
+    run-level problem, not a bad item). An existing option combination is
+    idempotency; an item name that is already taken is a skip for the list
+    (Andy, 2026-11-12), not a failure.
     """
-    created = already = failures = 0
+    created = already = failures = call_failures = 0
     name_taken: list[str] = []
     ids: list[str] = []
     for i in range(0, len(payloads), RESTLET_BATCH):
@@ -479,8 +521,9 @@ def post_children(client, cfg, payloads: list[dict]
                 {"items": batch},
             )
         except Exception as exc:  # noqa: BLE001
-            failures += len(batch)
-            print(f"  RESTLET CALL FAILED: {str(exc)[:200]}")
+            call_failures += len(batch)
+            print(f"  RESTLET CALL FAILED ({len(batch)} child(ren) not "
+                  f"posted): {str(exc)[:300]}")
             continue
         for r in resp.get("results", []):
             if r.get("status") != "error":
@@ -492,15 +535,16 @@ def post_children(client, cfg, payloads: list[dict]
             low = msg.lower()
             if "combination of options already exists" in low:
                 already += 1
-            elif "already exists" in low or "uniquely identify" in low:
+            elif any(phrase in low for phrase in NAME_TAKEN_PHRASES):
                 item = by_ext.get(str(r.get("externalId")), {}).get("itemId", "")
                 name_taken.append(str(item))
                 print(f"  CHILD SKIPPED {r.get('externalId')} [{item}]: "
                       f"an item with that name already exists")
             else:
                 failures += 1
-                print(f"  CHILD FAILED {r.get('externalId')}: {msg[:140]}")
-    return created, already, failures, name_taken, ids
+                item = by_ext.get(str(r.get("externalId")), {}).get("itemId", "")
+                print(f"  CHILD FAILED {r.get('externalId')} [{item}]: {msg[:300]}")
+    return created, already, failures, name_taken, ids, call_failures
 
 
 def set_class(client, ids: list[str], class_id: str | None) -> int:
@@ -566,7 +610,7 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
     mcfg = get_config()
     allow_write = not cfg.sync.dry_run
     max_styles = int(os.environ.get("CREATE_MAX_STYLES", "0") or "0")
-    max_children = int(os.environ.get("UPDATE_MAX_ITEMS", "0") or "0")
+    max_children = adopt_cap(os.environ.get("UPDATE_MAX_ITEMS"))
     statuses = {s.strip() for s in os.environ.get(
         "MOMENTEC_CREATE_STATUSES", "20").split(",") if s.strip()}
     with_sublimation = os.environ.get(
@@ -605,6 +649,9 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
         uom = _uom_ids(client)
 
     new_parents = new_children = adopt_children = already = failures = 0
+    child_failures = posted = 0
+    print(f"momentec create caps this run: {max_styles or 'no cap on'} new "
+          f"style(s); {max_children:,} child(ren) under existing parents")
     styles_new = styles_adopt = styles_complete = 0
     posted_adopt = 0
     skipped_styles: list[str] = []
@@ -745,14 +792,16 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
                   f"{payloads[0].get('itemId')!r} cost {payloads[0].get('cost')} "
                   f"base {payloads[0].get('basePrice')}")
             continue
-        c, a, f, taken, ids = post_children(client, cfg, payloads)
+        c, a, f, taken, ids, call_f = post_children(client, cfg, payloads)
         set_class(client, ids, cls_id)
         if kind == "new":
             new_children += c
         else:
             adopt_children += c
         already += a
-        failures += f
+        posted += len(payloads)
+        child_failures += f
+        failures += call_f
         skipped_skus += [f"{n}: an item with that name already exists" for n in taken]
 
     _show("styles skipped", skipped_styles)
@@ -775,7 +824,7 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
     if capped_new or capped_adopt:
         print(f"\nNOTE: momentec create left {capped_new:,} new style(s) and "
               f"{capped_adopt:,} existing style(s) for a later run (caps: "
-              f"{max_styles or 'none'} new styles, {max_children or 'none'} "
+              f"{max_styles or 'none'} new styles, {max_children:,} "
               f"children under existing parents)")
 
     verb = "created" if allow_write else "WOULD create (dry run)"
@@ -784,7 +833,18 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
           f"{styles_adopt} existing parent(s); styles with nothing to add: "
           f"{styles_complete}; styles skipped: {len(skipped_styles)}; SKUs "
           f"skipped: {len(skipped_skus)}; already present: {already}; "
-          f"failures: {failures}")
+          f"failures: {failures + child_failures}")
+    if child_failures and not too_many_child_failures(child_failures, posted):
+        # Listed above as CHILD FAILED with NetSuite's reason. The parents and
+        # the other children stand; the next run tries these again.
+        print(f"::warning::momentec create: {child_failures} child item(s) "
+              f"were refused by NetSuite and are listed as CHILD FAILED "
+              f"above. The rest of the run stands.")
+        print(f"NOTE: momentec create: {child_failures} of {posted:,} "
+              f"child(ren) posted were refused (listed above); that is within "
+              f"the tolerated few, so the run is not marked failed.")
+    else:
+        failures += child_failures
     return exit_code("momentec create", failures, failures,
                      new_children + adopt_children + failures)
 
