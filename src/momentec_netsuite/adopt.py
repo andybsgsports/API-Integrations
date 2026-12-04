@@ -28,11 +28,23 @@ from sanmar_netsuite.netsuite.adopt import (
     OptionMaps,
     _style_where,
 )
-from sanmar_netsuite.transform.sizes import normalize_size
+from sanmar_netsuite.transform.sizes import normalize_size as _normalize_size
 
 from .models import MomentecStyle
 
 _BRAND_TAG = re.compile(r"\s*\([A-Z]{2,3}\)\s*$")
+
+
+#: Size words the Momentec feed abbreviates on caps and sleeves. BSG spells
+#: sizes out, so these never reach the BSG size list as written (Andy,
+#: 2026-12-04). P322 carries both, which is how ADT reads as Adult.
+_SIZE_WORDS = {"YTH": "Youth", "ADT": "Adult"}
+
+
+def normalize_size(raw: str | None) -> str:
+    """The shared size spelling, plus Momentec's own abbreviations."""
+    name = _normalize_size(raw)
+    return _SIZE_WORDS.get(name.strip().upper(), name)
 
 
 def clean_color(color: str) -> str:
