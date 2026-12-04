@@ -42,6 +42,7 @@ Honours ``SYNC_DRY_RUN``: a dry run reports exactly what it would create and wri
 from __future__ import annotations
 
 import csv
+import functools
 import html
 import os
 import re
@@ -153,9 +154,43 @@ def title_case(text: str) -> str:
     return " ".join(out)
 
 
+COLOR_NAMES_FILE = Path(__file__).resolve().parents[1] / "data" / "momentec_color_names.csv"
+
+
+def _color_key(feed_color: str) -> str:
+    """The feed colour as the approved-names file keys it."""
+    return " ".join(clean_color(feed_color).upper().split())
+
+
+@functools.lru_cache(maxsize=1)
+def approved_color_names() -> dict[str, str]:
+    """Feed colour -> the full name Andy approved for it.
+
+    The feed abbreviates or cuts off some colours (``BT. ORANGE/WHITE``,
+    ``HEATHER GREY/WHITE/HEATHER GRE``). Spelling them out is a guess unless
+    someone approved it; this file is that approval. A colour not in it is
+    still skipped and listed.
+    """
+    out: dict[str, str] = {}
+    try:
+        with COLOR_NAMES_FILE.open(encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                key = " ".join((row.get("feed_color") or "").upper().split())
+                name = (row.get("bsg_name") or "").strip()
+                if key and name:
+                    out[key] = name
+    except FileNotFoundError:
+        pass
+    return out
+
+
 def color_name(feed_color: str) -> str:
-    """``NAVY/WHITE (BA)`` -> ``Navy/White``: brand tag off, Title Case."""
-    return title_case(clean_color(feed_color))
+    """``NAVY/WHITE (BA)`` -> ``Navy/White``: brand tag off, Title Case.
+
+    An approved full name (``data/momentec_color_names.csv``) wins.
+    """
+    approved = approved_color_names().get(_color_key(feed_color))
+    return approved or title_case(clean_color(feed_color))
 
 
 def abbreviated_color(feed_color: str) -> str:
@@ -167,6 +202,8 @@ def abbreviated_color(feed_color: str) -> str:
     as new list values would undo that cleanup, and spelling them out would be
     a guess -- so such a SKU is skipped and listed for Andy.
     """
+    if _color_key(feed_color) in approved_color_names():
+        return ""
     c = clean_color(feed_color).upper()
     if "." in c:
         return "has an abbreviation with a period"
