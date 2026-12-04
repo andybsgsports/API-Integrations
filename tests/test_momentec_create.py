@@ -331,7 +331,8 @@ def test_styles_are_fetched_in_batches_not_one_by_one():
 
     tokens = [f"A{i}" for i in range(90)]
     out = mc.fetch_style_items(Client(), tokens)
-    assert len(queries) == 3                      # 90 styles, 40 per query
+    style_queries = [q for q in queries if "vendorname IN" in q]
+    assert len(style_queries) == 3                # 90 styles, 40 per query
     assert [r["id"] for r in out["A2"]] == ["1"]  # matched whatever the case
     assert out["A5"] == []
 
@@ -432,3 +433,23 @@ def test_a_style_skipped_with_no_unmatched_item_still_gets_one_row():
     rows = mc.style_report_rows("1566", plan, [sku()])
     assert len(rows) == 1 and rows[0][3] == "Items Under More Than One Parent"
     assert rows[0][5:10] == ["", "", "", "", ""]
+
+
+def test_a_code_typed_in_mixed_case_is_asked_for_by_name():
+    queries: list[str] = []
+
+    class Client:
+        def suiteql(self, q):
+            queries.append(q)
+            if "vendorname <> UPPER(vendorname)" in q:
+                return [{"vendorname": "Es811"}, {"vendorname": "Other"}]
+            return [{"id": "5", "itemid": "Es811-Black-SM/MD", "parent": "4",
+                     "vendorname": "Es811", "color": "13", "size": "21"}
+                    ] if "'Es811'" in q else []
+
+    out = mc.fetch_style_items(Client(), ["ES811", "P500"])
+    style_query = next(q for q in queries if "vendorname IN" in q)
+    assert "'ES811'" in style_query and "'Es811'" in style_query
+    assert "'Other'" not in style_query
+    assert [r["id"] for r in out["ES811"]] == ["5"]
+    assert out["P500"] == []

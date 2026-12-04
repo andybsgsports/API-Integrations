@@ -80,7 +80,12 @@ from momentec_netsuite.config import get_config
 from momentec_netsuite.feeds import parse_product_data
 from momentec_netsuite.models import MomentecSku
 from sanmar_netsuite.config import get_config as ns_config
-from sanmar_netsuite.netsuite.adopt import COLOR_FIELD, SIZE_FIELD, OptionMaps
+from sanmar_netsuite.netsuite.adopt import (
+    COLOR_FIELD,
+    SIZE_FIELD,
+    OptionMaps,
+    vendor_name_variants,
+)
 from sanmar_netsuite.netsuite.client import NetSuiteClient, is_rate_limited
 from sanmar_netsuite.netsuite.matrix_options import (
     COLOR_LIST,
@@ -336,9 +341,17 @@ def fetch_style_items(client, tokens: list[str]) -> dict[str, list[dict]]:
     """
     out: dict[str, list[dict]] = {t: [] for t in tokens}
     by_upper = {t.upper(): t for t in tokens}
+    # Staff sometimes type the code in mixed case ("Es811" for ES811) and the
+    # match on vendorname is exact, so ask for those spellings by name too
+    # (production practice run, 2026-12-04: 615PSG, 615PSW, ES811, S096BM).
+    variants = vendor_name_variants(client)
     for i in range(0, len(tokens), 40):
         chunk = tokens[i:i + 40]
-        in_list = ", ".join(f"'{_sql_escape(t)}'" for t in chunk)
+        names = list(chunk)
+        for t in chunk:
+            names += [v for v in variants.get(t.strip().upper(), [])
+                      if v not in names]
+        in_list = ", ".join(f"'{_sql_escape(t)}'" for t in names)
         for r in client.suiteql(
             f"SELECT id, itemid, parent, vendorname, isinactive, "
             f"{COLOR_FIELD} AS color, {SIZE_FIELD} AS size, "
