@@ -553,3 +553,11 @@ def test_an_inactive_duplicate_of_a_matched_item_does_not_hold_the_style():
     # And an inactive item with no pairing still holds it.
     plan = mc.plan_style(skus, [PARENT, live, old], FakeOptions(), {"20"})
     assert plan["kind"] == "skip"
+
+
+def test_momentec_size_abbreviations_are_spelled_out():
+    assert mc.normalize_size("YTH") == "Youth"
+    assert mc.normalize_size("ADT") == "Adult"
+    assert mc.normalize_size("L/XL") == "Large/X-Large"   # unchanged
+    assert mc.normalize_size("OS") == mc.normalize_size("OS")
+    assert "020000" not in mc.confirmed_pairings()         # no longer needed

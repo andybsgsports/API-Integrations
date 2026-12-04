@@ -76,7 +76,7 @@ from sanmar_parent_create import (
     resolve_parent_refs,
 )
 
-from momentec_netsuite.adopt import clean_color
+from momentec_netsuite.adopt import clean_color, normalize_size
 from momentec_netsuite.config import get_config
 from momentec_netsuite.feeds import parse_product_data
 from momentec_netsuite.models import MomentecSku
@@ -95,7 +95,6 @@ from sanmar_netsuite.netsuite.matrix_options import (
     normalize_option_name,
 )
 from sanmar_netsuite.netsuite.repository import _sql_escape
-from sanmar_netsuite.transform.sizes import normalize_size
 
 RESTLET_BATCH = 25
 EXTERNAL_PREFIX = "MTEC-"
