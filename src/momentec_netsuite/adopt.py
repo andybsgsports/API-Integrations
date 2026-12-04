@@ -22,8 +22,12 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from sanmar_netsuite.netsuite.adopt import COLOR_FIELD, SIZE_FIELD, OptionMaps
-from sanmar_netsuite.netsuite.repository import _sql_escape
+from sanmar_netsuite.netsuite.adopt import (
+    COLOR_FIELD,
+    SIZE_FIELD,
+    OptionMaps,
+    _style_where,
+)
 from sanmar_netsuite.transform.sizes import normalize_size
 
 from .models import MomentecStyle
@@ -85,15 +89,18 @@ class MomentecReport:
 
 
 def _fetch_style_items(client, style: str) -> list[dict]:
-    safe = _sql_escape(style)
+    # The style as the feed writes it, plus any other-case spelling staff
+    # typed as Vendor Name / Code ("Es811" for ES811); see Sanmar's
+    # vendor_name_variants.
+    where = _style_where(client, style)
     try:
         return client.suiteql(
             f"SELECT id, itemid, {COLOR_FIELD} AS color, {SIZE_FIELD} AS size "
-            f"FROM item WHERE vendorname = '{safe}'"
+            f"FROM item WHERE {where}"
         )
     except Exception:  # noqa: BLE001 - option fields unreadable
         return client.suiteql(
-            f"SELECT id, itemid FROM item WHERE vendorname = '{safe}'"
+            f"SELECT id, itemid FROM item WHERE {where}"
         )
 
 
