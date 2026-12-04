@@ -481,3 +481,46 @@ def test_a_code_typed_in_mixed_case_is_asked_for_by_name():
     assert "'Other'" not in style_query
     assert [r["id"] for r in out["ES811"]] == ["5"]
     assert out["P500"] == []
+
+
+def test_a_confirmed_pairing_explains_an_item_named_differently():
+    # Item 902 is "Kelly Green / LG-XL"; the feed says KELLY in L/XL. Without
+    # the pairing the style is skipped; with it the item is claimed.
+    rows = [PARENT,
+            {"id": "901", "itemid": "x", "color": "11", "size": "21",
+             "parent": "900", "color_name": "Navy", "size_name": "Small"},
+            {"id": "902", "itemid": "y", "color": "98", "size": "97",
+             "parent": "900", "color_name": "Kelly Green", "size_name": "LG/XL"}]
+    skus = [sku(), sku(color="KELLY", size="Large/X-Large", code="K1"),
+            sku(size="M")]
+    assert mc.plan_style(skus, rows, FakeOptions(), {"20"})["kind"] == "skip"
+
+    norm = mc.normalize_option_name
+    pairs = {"color": {norm("Kelly Green"): norm("Kelly")},
+             "size": {norm("LG/XL"): norm("Large/X-Large")}}
+    plan = mc.plan_style(skus, rows, FakeOptions(), {"20"}, None, pairs)
+    assert plan["kind"] == "adopt"
+    assert [s.size for s in plan["missing"]] == ["M"]   # only the real gap
+
+
+def test_a_pairing_does_not_claim_an_item_it_does_not_name():
+    rows = [PARENT,
+            {"id": "902", "itemid": "y", "color": "98", "size": "97",
+             "parent": "900", "color_name": "Grey", "size_name": "Small"}]
+    norm = mc.normalize_option_name
+    pairs = {"color": {norm("Kelly Green"): norm("Kelly")}, "size": {}}
+    plan = mc.plan_style([sku(color="BLUE GREY", code="B1")], rows,
+                         FakeOptions(), {"20"}, None, pairs)
+    assert plan["kind"] == "skip"
+
+
+def test_the_confirmed_pairings_file_is_clean():
+    mc.confirmed_pairings.cache_clear()
+    pairs = mc.confirmed_pairings()
+    norm = mc.normalize_option_name
+    assert pairs["1565"]["color"][norm("Kelly Green")] == norm("Kelly")
+    assert pairs["ES811"]["size"][norm("LG/XL")] == norm("Large/X-Large")
+    assert "ES474" not in pairs          # left for Andy: its sizes are mixed up
+    for style, kinds in pairs.items():
+        assert style == style.strip().upper()
+        assert set(kinds) == {"color", "size"}

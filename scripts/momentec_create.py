@@ -184,6 +184,33 @@ def approved_color_names() -> dict[str, str]:
     return out
 
 
+PAIRINGS_FILE = Path(__file__).resolve().parents[1] / "data" / "momentec_confirmed_pairings.csv"
+
+
+@functools.lru_cache(maxsize=1)
+def confirmed_pairings() -> dict[str, dict[str, dict[str, str]]]:
+    """style -> {"color": {item name: feed name}, "size": {...}}, normalised.
+
+    Some existing items name a colour or size differently from the feed
+    (``Kelly Green`` for ``Kelly``, ``LG/XL`` for ``Large/X-Large``). Without
+    a pairing the item is "not in the feed" and its whole style is skipped.
+    Each row is one style, approved by Andy; nothing is paired by guess.
+    """
+    out: dict[str, dict[str, dict[str, str]]] = {}
+    try:
+        with PAIRINGS_FILE.open(encoding="utf-8", newline="") as fh:
+            for row in csv.DictReader(fh):
+                style = (row.get("style") or "").strip().upper()
+                kind = (row.get("kind") or "").strip().lower()
+                mine = normalize_option_name(row.get("netsuite_value") or "")
+                feed = normalize_option_name(row.get("feed_value") or "")
+                if style and kind in ("color", "size") and mine and feed:
+                    out.setdefault(style, {"color": {}, "size": {}})[kind][mine] = feed
+    except FileNotFoundError:
+        pass
+    return out
+
+
 def color_name(feed_color: str) -> str:
     """``NAVY/WHITE (BA)`` -> ``Navy/White``: brand tag off, Title Case.
 
@@ -274,7 +301,8 @@ def creatable(sku: MomentecSku, statuses: set[str]) -> bool:
 
 def plan_style(skus: list[MomentecSku], rows: list[dict], options,
                statuses: set[str],
-               color_index: dict[str, tuple[str, str]] | None = None) -> dict:
+               color_index: dict[str, tuple[str, str]] | None = None,
+               pairs: dict[str, dict[str, str]] | None = None) -> dict:
     """Decide what to do with one style.
 
     ``rows`` are the NetSuite items carrying the style as Vendor Name/Code
@@ -288,6 +316,9 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
         return {"kind": "new", "reason": "", "missing": wanted, "parent_id": None}
 
     opt_index: dict[tuple[str, str], str] = {}
+    # Children whose colour or size has a confirmed pairing, by the FEED's
+    # names for them. Only paired items are in here.
+    paired_index: dict[tuple[str, str], str] = {}
     children: set[str] = set()
     parent_rows: list[str] = []
     parents_of_children: set[str] = set()
@@ -306,6 +337,14 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
             # skipped and it is listed by name instead of being duplicated.
             if color_id and size_id:
                 opt_index.setdefault((color_id, size_id), rid)
+                if pairs:
+                    mine_c = normalize_option_name(str(r.get("color_name") or ""))
+                    mine_s = normalize_option_name(str(r.get("size_name") or ""))
+                    feed_c = pairs.get("color", {}).get(mine_c)
+                    feed_s = pairs.get("size", {}).get(mine_s)
+                    if mine_c and mine_s and (feed_c or feed_s):
+                        paired_index.setdefault(
+                            (feed_c or mine_c, feed_s or mine_s), rid)
         else:
             parent_rows.append(rid)
     # The parent is whichever item the existing children sit under. It often
@@ -337,6 +376,10 @@ def plan_style(skus: list[MomentecSku], rows: list[dict], options,
                     break
             if hit:
                 break
+        if not hit and paired_index:
+            hit = paired_index.get((
+                normalize_option_name(color_name(sku.color)),
+                normalize_option_name(normalize_size(sku.size))))
         if hit:
             claimed.add(hit)
         elif creatable(sku, statuses):
@@ -780,7 +823,8 @@ def main() -> int:  # noqa: PLR0912, PLR0915 - one ordered pass, like ss_create
     for token in tokens:
         skus = by_style[token]
         plan = plan_style(skus, rows_by_style[token], options, statuses,
-                          color_index)
+                          color_index,
+                          confirmed_pairings().get(token.strip().upper()))
         kind = plan["kind"]
         if kind == "complete":
             styles_complete += 1

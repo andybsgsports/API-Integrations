@@ -1,0 +1,17 @@
+style,kind,netsuite_value,feed_value,confirmed_by,note
+7EPTUM,color,Red,True Red,Andy 2026-12-04 (go with Claude's suggestion),Russell calls its red True Red
+R20DKX,color,Red,True Red,Andy 2026-12-04 (go with Claude's suggestion),Russell calls its red True Red
+R01X3B,color,Red/Royal/White,True Red/Royal/White,Andy 2026-12-04 (go with Claude's suggestion),Russell calls its red True Red
+R01X3M,color,Red/Royal/White,True Red/Royal/White,Andy 2026-12-04 (go with Claude's suggestion),Russell calls its red True Red
+1565,color,Kelly Green,Kelly,Andy 2026-12-04 (go with Claude's suggestion),Same color; the feed says Kelly
+020000,size,Youth,YTH,Andy 2026-12-04 (go with Claude's suggestion),Feed writes Youth as YTH
+1421,size,Youth Small,Small,Andy 2026-12-04 (go with Claude's suggestion),Youth style; the feed drops the word Youth
+212000,size,Youth Large,Large,Andy 2026-12-04 (go with Claude's suggestion),Youth style; the feed drops the word Youth
+210500,size,Youth Medium,Medium,Andy 2026-12-04 (go with Claude's suggestion),Youth style; the feed drops the word Youth (existing item is inactive)
+210500,size,Youth Small,Small,Andy 2026-12-04 (go with Claude's suggestion),Youth style; the feed drops the word Youth (existing item is inactive)
+712Y,size,LG/XL,Large/X-Large,Andy 2026-12-04 (go with Claude's suggestion),Same size written two ways
+712Y,size,SM/MD,Small/Medium,Andy 2026-12-04 (go with Claude's suggestion),Same size written two ways
+ES811,size,LG/XL,Large/X-Large,Andy 2026-12-04 (go with Claude's suggestion),Same size written two ways
+ES811,size,SM/MD,Small/Medium,Andy 2026-12-04 (go with Claude's suggestion),Same size written two ways
+498F,size,LG/XL,Large/X-Large,Andy 2026-12-04 (go with Claude's suggestion),Same size written two ways (existing item is inactive)
+498F,size,SM/MD,Small/Medium,Andy 2026-12-04 (go with Claude's suggestion),Same size written two ways (existing item is inactive)
