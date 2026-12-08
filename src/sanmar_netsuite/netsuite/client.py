@@ -135,6 +135,25 @@ class NetSuiteError(RuntimeError):
         self.payload = payload
 
 
+#: NetSuite's code for "too many requests in flight on this account". It
+#: arrives from a RESTlet as a 400, not a 429 (production, 2026-12-08: 98
+#: matrix children not posted across two Momentec runs).
+REQUEST_LIMIT_CODE = "SSS_REQUEST_LIMIT_EXCEEDED"
+#: Waits before trying a refused RESTlet call again, in seconds.
+REQUEST_LIMIT_WAITS = (5, 15, 30, 60)
+
+
+def is_request_limit(exc: BaseException) -> bool:
+    """True when NetSuite refused a call because the account was too busy.
+
+    NetSuite turns the request away at the door: the script never starts, so
+    nothing was written and the same call can be sent again.
+    """
+    if not isinstance(exc, NetSuiteError):
+        return False
+    return REQUEST_LIMIT_CODE in (exc.reasons or "") or REQUEST_LIMIT_CODE in str(exc.payload)
+
+
 def is_rate_limited(exc: BaseException) -> bool:
     """True for NetSuite's "too many requests" (429) and nothing else.
 
@@ -347,7 +366,21 @@ class NetSuiteClient:
         if params:
             query.update(params)
         url = f"{self._config.restlet_base}{self.RESTLET_PATH}?{urlencode(query)}"
-        return self._json_or_error(self._request(method, url, json_body=body))
+        # "Request Limit Exceeded" means the account was too busy to take the
+        # call at all. Wait and send it again rather than losing the batch.
+        for wait in (*REQUEST_LIMIT_WAITS, None):
+            try:
+                return self._json_or_error(self._request(method, url, json_body=body))
+            except NetSuiteError as exc:
+                if wait is None or not is_request_limit(exc):
+                    raise
+                log.warning(
+                    "NetSuite request limit reached on a RESTlet call; "
+                    "waiting %ss and trying again", wait)
+                print(f"  NetSuite was too busy (request limit); waiting {wait}s "
+                      f"and trying the call again")
+                time.sleep(wait)
+        raise AssertionError("unreachable")  # loop always returns or raises
 
     # ── SuiteQL ──────────────────────────────────────────────────────────────
     def suiteql(self, query: str, *, limit: int = 1000, offset: int = 0) -> list[dict[str, Any]]:

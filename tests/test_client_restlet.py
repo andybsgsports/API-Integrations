@@ -149,3 +149,73 @@ def test_suiteql_gives_up_after_attempts(monkeypatch):
     with pytest.raises(NetSuiteError):
         client.suiteql("SELECT id FROM item")
     assert calls["n"] == 3  # bounded attempts, no infinite retry
+
+
+# Production 2026-12-08: NetSuite refused matrix RESTlet calls with
+# SSS_REQUEST_LIMIT_EXCEEDED and the children in those calls were not posted.
+class _BusyResp:
+    status_code = 400
+    content = b"x"
+    reason = "Bad Request"
+    text = ""
+
+    def json(self):
+        return {"error": {"code": "SSS_REQUEST_LIMIT_EXCEEDED",
+                          "message": "Request Limit Exceeded!"}}
+
+
+def test_a_request_limit_refusal_is_waited_out_and_sent_again(monkeypatch):
+    from sanmar_netsuite.netsuite import client as client_module
+
+    client = NetSuiteClient(_sandbox_config())
+    answers = [_BusyResp(), _BusyResp(), _FakeResp({"results": [{"status": "created"}]})]
+    sent, waits = [], []
+
+    def fake_request(method, url, *, json_body=None, headers=None):
+        sent.append(json_body)
+        return answers.pop(0)
+
+    monkeypatch.setattr(client, "_request", fake_request)
+    monkeypatch.setattr(client_module.time, "sleep", waits.append)
+
+    out = client.call_restlet("123", "1", {"items": [1]})
+    assert out["results"][0]["status"] == "created"
+    assert len(sent) == 3 and all(b == {"items": [1]} for b in sent)
+    assert waits == [5, 15]
+
+
+def test_a_request_limit_that_does_not_clear_is_raised_with_its_reason(monkeypatch):
+    from sanmar_netsuite.netsuite import client as client_module
+    from sanmar_netsuite.netsuite.client import NetSuiteError, is_request_limit
+
+    client = NetSuiteClient(_sandbox_config())
+    calls, waits = [], []
+    monkeypatch.setattr(client, "_request",
+                        lambda *a, **k: calls.append(1) or _BusyResp())
+    monkeypatch.setattr(client_module.time, "sleep", waits.append)
+
+    with pytest.raises(NetSuiteError) as caught:
+        client.call_restlet("123", "1", {})
+    assert is_request_limit(caught.value)
+    assert "Request Limit Exceeded" in str(caught.value)
+    assert len(calls) == 5 and waits == [5, 15, 30, 60]
+
+
+def test_any_other_restlet_refusal_is_not_sent_again(monkeypatch):
+    from sanmar_netsuite.netsuite import client as client_module
+    from sanmar_netsuite.netsuite.client import NetSuiteError, is_request_limit
+
+    class _Refused(_BusyResp):
+        def json(self):
+            return {"error": {"code": "INVALID_FLD_VALUE", "message": "bad value"}}
+
+    client = NetSuiteClient(_sandbox_config())
+    calls, waits = [], []
+    monkeypatch.setattr(client, "_request",
+                        lambda *a, **k: calls.append(1) or _Refused())
+    monkeypatch.setattr(client_module.time, "sleep", waits.append)
+
+    with pytest.raises(NetSuiteError) as caught:
+        client.call_restlet("123", "1", {})
+    assert not is_request_limit(caught.value)
+    assert len(calls) == 1 and waits == []
