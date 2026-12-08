@@ -11,6 +11,7 @@ Network calls retry with exponential backoff on transient errors.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -69,19 +70,49 @@ def error_reasons(payload: Any) -> str:
     """
     if not isinstance(payload, dict):
         return ""
-    details = payload.get("o:errorDetails")
-    if not isinstance(details, list):
-        return ""
     parts: list[str] = []
-    for d in details:
-        text = d.get("detail") if isinstance(d, dict) else None
+
+    def add(text: Any) -> None:
         if isinstance(text, str) and text.strip():
             text = " ".join(text.split())
             # Never carry a credential into a log, whatever NetSuite echoes.
             text = re.sub(r"(?i)\b(bearer|basic)\s+\S+", r"\1 [removed]", text)
             if text not in parts:
                 parts.append(text)
+
+    details = payload.get("o:errorDetails")
+    if isinstance(details, list):
+        for d in details:
+            add(d.get("detail") if isinstance(d, dict) else None)
+    if not parts:
+        add(_restlet_reason(payload.get("error")))
     return " | ".join(parts)[:_REASON_LIMIT]
+
+
+def _restlet_reason(error: Any) -> str:
+    """A RESTlet's reason: ``{"error": {"code": ..., "message": ...}}``.
+
+    RESTlets do not use ``o:errorDetails``. The message is sometimes itself a
+    JSON string (``{"type": ..., "code": ..., "details": ...}``). Production
+    2026-12-04 and 2026-12-08: failed matrix RESTlet calls logged only
+    "NetSuite 400: Bad Request".
+    """
+    if isinstance(error, str):
+        return error
+    if not isinstance(error, dict):
+        return ""
+    code = error.get("code")
+    message = error.get("message")
+    if isinstance(message, str) and message.lstrip().startswith("{"):
+        try:
+            inner = json.loads(message)
+        except ValueError:
+            inner = None
+        if isinstance(inner, dict):
+            code = inner.get("code") or inner.get("name") or code
+            message = inner.get("details") or inner.get("message") or message
+    bits = [str(x) for x in (code, message) if isinstance(x, (str, int)) and str(x).strip()]
+    return ": ".join(bits)
 
 
 class NetSuiteError(RuntimeError):
@@ -231,7 +262,17 @@ class NetSuiteClient:
                        or (None if error_reasons(detail) else detail.get("o:errorDetails"))
                        or getattr(resp, "reason", None) or resp.text or "refused")
         else:
-            message = resp.text
+            # Not JSON: say so, and show the start of what did come back, so
+            # "Bad Request" is never the whole story.
+            body = " ".join(str(resp.text or "").split())[:_REASON_LIMIT]
+            reason = getattr(resp, "reason", None) or ""
+            if body and reason and body != reason:
+                message = f"{reason}: {body}"
+            elif body:
+                message = body
+            else:
+                message = (f"{reason or 'refused'} "
+                           f"(NetSuite sent no reason; empty response)")
         raise NetSuiteError(resp.status_code, str(message), detail)
 
     # ── record API ───────────────────────────────────────────────────────────
