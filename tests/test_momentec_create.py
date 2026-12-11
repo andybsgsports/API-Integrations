@@ -124,7 +124,7 @@ def test_an_approved_full_name_is_used_and_no_longer_flagged(monkeypatch):
     assert mc.color_name("NBA  PDX TRAILBLAZERS BK/RED") == (
         "NBA Portland Trail Blazers Black/Red")
     # Anything not approved is still skipped and listed.
-    assert mc.abbreviated_color("HG/LC/MS")
+    assert mc.abbreviated_color("CR/LC/CR")
     assert mc.color_name("NAVY/WHITE (BA)") == "Navy/White"
 
 
@@ -138,7 +138,7 @@ def test_the_approved_names_file_is_clean():
         assert name == name.strip() and name
         # An approved name must itself be spelled out, or it defeats the point.
         assert "." not in name.replace("J. Navy", "") and "Bt " not in name
-    assert "HG/LC/MS" not in names
+    assert "CR/LC/CR" not in names
 
 
 @pytest.mark.parametrize("color", [
