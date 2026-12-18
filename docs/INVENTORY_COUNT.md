@@ -741,3 +741,20 @@ the same File Cabinet file (Edit → Select File) or push it with the
 **NetSuite File Cabinet Push** workflow (`src_dir` = `suitescript`, `script_id`
 = this Suitelet's script id). No redeploy is needed — the page never caches
 itself.
+
+## First item of a pulled fulfillment (v2026-12-18.2)
+
+Found on 18 December from a real order: SE-SO102, one hat, pulled and put on
+Layaway, invoiced, nothing committed. It was not on Open orders.
+
+NetSuite stores a fulfillment's first item on the record's header row. Until
+the fulfillment ships, that row is the only one the first item has that is not
+a cost-of-goods posting. The fulfillment search asked for `mainline = F`, so it
+never saw the first item of any pulled fulfillment. Lines with a committed
+quantity were listed anyway (only the "pulled" note was missing), but a line
+with nothing committed is listed *only* because a pulled fulfillment is found
+for it, so those were dropped: on the day, 9 lines and 33 units across 8
+orders at Badger Sporting Goods, every one-item order among them.
+
+The search no longer filters on `mainline`; cost rows are still excluded by
+`cogs = F` and rows are still de-duplicated per fulfillment and item.
