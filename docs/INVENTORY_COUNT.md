@@ -282,7 +282,7 @@ rest of the sheet still posts. Adjust those the normal way.
 | `SHARED_FIELDS` | `custrecord_bcl_*` | The record's field IDs, if you named them differently. |
 | `SHARED_COUNTED_AT` | `custrecord_bcl_counted_at` | Optional field on the shared record that holds when each line was last *counted* (see *Keep the latest*). The page works without it; `null` never looks for it. |
 | `SHARED_BATCH` | `100` | Items sent per request when posting the shared count. Every batch is added to the **same** Inventory Adjustment, and each line is marked posted in the same request. |
-| `FULL_COUNT_RECENT_DAYS` | `7` | Full year-end count: an item with no open count line still counts as counted if one of its lines was posted within this many days, so a second submit never resets what the first one posted. |
+| `FULL_COUNT_RECENT_DAYS` | `2` | Full year-end count: an item with no open count line still counts as counted if one of its lines was posted within this many days, so a second submit never resets what the first one posted. |
 | `ORDERS_MAX_ROWS` | `20000` | Open orders: sales-order lines read before narrowing to what is countable. |
 | `SYNC_MAX_LINES` | `50` | Lines a device sends per save; a burst is sent in several saves. |
 | `MEMO_PREFIX` | `Physical count` | Default memo when the counter leaves it blank: `Physical count 2026-09-11 - Andrew Murray`. |
@@ -484,7 +484,7 @@ shows:
 - items that need inventory detail (serial, lot, bin): listed, **not**
   reset — adjust those the normal way;
 - items with no open count that were counted and posted in the last
-  `FULL_COUNT_RECENT_DAYS` (7) days: left as posted.
+  `FULL_COUNT_RECENT_DAYS` (2) days: left as posted, and named.
 
 The post button stays disabled until the list has loaded whole and the
 administrator ticks **I have reviewed the list**. If a shelf, a back room or
@@ -500,11 +500,11 @@ What a full count does and does not do:
   has recorded what was found before anything is written off.
 - It is safe to submit again. After a failed batch, or when part of the
   count was posted earlier in the week, the items already posted have no
-  open line any more; the 7-day rule is what stops them being taken for
+  open line any more; the 2-day rule is what stops them being taken for
   "never counted" and zeroed. The server checks every reset line again when
   it arrives: an item someone counted after the list was reviewed makes the
   submit stale (nothing posts, the sheet reloads), and one posted in the
-  last 7 days is refused with a reason.
+  last 2 days is refused with a reason.
 - **One location per submit.** Each location is its own full count.
 - **Inactive items are never touched**, and neither are items that are not
   inventory items or assemblies.
@@ -584,6 +584,40 @@ were, and one device that looked fine and had saved nothing.
   oldest first, so its 5,000-row limit was spent on years-old shipments
   before reaching today's orders. Units that have really shipped are now
   netted out of *pulled*.
+
+## Third review (v2026-12-18.1)
+
+Read again before the year-end count, this time the Count tab, the
+per-device sheet and location switching.
+
+- **Re-entering a row no longer inflates it.** On the Count tab the Qty box
+  is what is on the shelf; ticked orders are added on top. The box was being
+  filled with the *total*, so pressing Enter or Update on a row that already
+  had ticked orders keyed the total back in as the shelf and added the
+  ticked units again — every time. The box now shows the shelf number.
+- **A sheet total cannot go below the units ticked on open orders.** On a
+  counter's own Sheet tab the box is the total. Typing (or stepping with −)
+  below the ticked units used to send a negative shelf, which NetSuite
+  refused, leaving the older number saved while the screen showed the new
+  one. The page now says so and keeps the last valid total.
+- **Switching location waits for unsaved counts.** The switch used to empty
+  the save queue, so counts keyed in the last second or two, or while
+  offline, were not sent unless the counter came back to that location. The
+  picker now refuses until the header reads *Saved to NetSuite*. Other
+  devices' ticks and counts are also cleared on a switch instead of showing
+  the previous location's for up to half a minute.
+- **An open confirm keeps the sheet it was opened on.** A background reload
+  could swap the sheet under an open confirm and leave it waiting forever on
+  the uncounted list.
+- **Full count names what it leaves alone.** Inactive items that still hold
+  stock are listed in the review (they cannot be counted and are not reset);
+  items left as posted are listed by name; and `FULL_COUNT_RECENT_DAYS` is
+  now 2, not 7, so a practice count from earlier in the week is not mistaken
+  for part of the real one.
+
+The checks for all of this, and for the earlier fixes, are in
+`suitescript/tests/inventory_count.test.js` (`node` runs it; pytest and CI
+run it through `tests/test_inventory_count_suitelet.py`).
 
 ## Count-day rules (what moves inventory)
 
