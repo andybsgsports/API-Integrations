@@ -193,5 +193,37 @@ function ok(name) { passed++; console.log('ok  ' + name); }
     assert(/ORDERS_MAX_ROWS: 20000/.test(src) && /\['createdfrom', 'anyof', fromChunk\]/.test(src));
     ok('open orders are read whole, and only their own fulfillments');
 
+    // A fulfillment's header row is also its first item line. Asking for
+    // mainline = F skipped the first item of every pulled fulfillment, so an
+    // order line with nothing committed never showed on Open orders.
+    {
+        const so = [{ id: '10', tranid: 'SE-SO102', item: '500', line: '1', quantity: '1', quantityshiprecv: '0', quantitycommitted: '', statusref: 'Pending Fulfillment' },
+            { id: '11', tranid: 'JG-SO607', item: '600', line: '1', quantity: '15', quantityshiprecv: '0', quantitycommitted: '', statusref: 'Pending Fulfillment' },
+            { id: '11', tranid: 'JG-SO607', item: '601', line: '2', quantity: '42', quantityshiprecv: '0', quantitycommitted: '', statusref: 'Pending Fulfillment' },
+            { id: '12', tranid: 'XX-SO1', item: '700', line: '1', quantity: '3', quantityshiprecv: '0', quantitycommitted: '', statusref: 'Pending Fulfillment' }];
+        // what NetSuite holds: the first item on the header row, cost rows flagged cogs
+        const fulfil = [{ id: '90', main: true, item: '500', quantity: '-1', createdfrom: 'Sales Order #SE-SO102', statusref: 'Layaway' },
+            { id: '90', cogs: true, item: '500', quantity: '1', createdfrom: 'Sales Order #SE-SO102', statusref: 'Layaway' },
+            { id: '90', cogs: true, item: '500', quantity: '-1', createdfrom: 'Sales Order #SE-SO102', statusref: 'Layaway' },
+            { id: '91', main: true, item: '600', quantity: '-15', createdfrom: 'Sales Order #JG-SO607', statusref: 'Pulled' },
+            { id: '91', item: '601', quantity: '-42', createdfrom: 'Sales Order #JG-SO607', statusref: 'Pulled' }];
+        const ctx = { CONFIG: { ORDERS_MAX_ROWS: 20000, ITEM_TYPES: ['InvtPart'] }, OPEN_SO_STATUSES: ['SalesOrd:B'], UNSHIPPED_IF_STATUSES: ['ItemShip:A'],
+            multiLocation: () => true, isDead: () => false, round4, Math, String, parseFloat, log: { audit() {} }, userErr: e => String(e),
+            search: { Type: { TRANSACTION: 't' }, Sort: { ASC: 'a' }, createColumn: c => c.name },
+            tval: (r, k) => (r[k] == null ? '' : r[k]), ttxt: (r, k) => (r[k] == null ? '' : r[k]),
+            cleanName: v => String(v || ''), recUrl: () => '', orderRef: t => String(t), pulledWord: s => s,
+            withSearch: (t, build, run) => {
+                const f = JSON.stringify(build().filters), isIf = f.indexOf('ItemShip') >= 0;
+                let rows = isIf ? fulfil : so;
+                if (isIf && f.indexOf('"mainline","is","F"') >= 0) { rows = rows.filter(r => !r.main); }
+                if (isIf && f.indexOf('"cogs","is","F"') >= 0) { rows = rows.filter(r => !r.cogs); }
+                return run({ runPaged: () => ({ pageRanges: [0], fetch: () => ({ data: rows }) }) });
+            }, out: null };
+        vm.runInNewContext(fn(src, 'openOrders') + '\nout = openOrders;', ctx);
+        const got = ctx.out(null, 2).orders.map(o => o.ref + ':' + o.item + ':' + o.committed).join();
+        assert.strictEqual(got, 'SE-SO102:500:1,JG-SO607:600:15,JG-SO607:601:42', 'the first item of a pulled fulfillment is listed, once, and an order with no fulfillment is not');
+        ok('first item of a pulled fulfillment is listed');
+    }
+
     console.log('\n' + passed + ' checks passed');
 })().catch(e => { console.error('FAIL: ' + e.message); process.exit(1); });
