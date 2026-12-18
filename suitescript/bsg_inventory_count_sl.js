@@ -49,7 +49,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/cache', 'N/file', 'N/re
     var CONFIG = {
         TITLE: 'BSG Inventory Count',
         // Shown in the page footer so a device running an old copy is obvious.
-        VERSION: '2026-11-24.6',
+        VERSION: '2026-12-18.1',
         // Internal id of the account the Inventory Adjustment posts against (its
         // header "Account" field). BSG posts counts to 5005 INVENTORY ADJUSTMENT
         // (Cost of Goods Sold), internal id 222 -- confirmed by Andy 2026-09-11.
@@ -116,7 +116,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/cache', 'N/file', 'N/re
         // failed batch, or when part of the count was posted earlier in the
         // week, the items already posted have no open line any more and must
         // not be taken for "never counted" and reset to 0.
-        FULL_COUNT_RECENT_DAYS: 7,
+        FULL_COUNT_RECENT_DAYS: 2,
         // Open orders: sales-order lines read before filtering down to what is
         // countable. This was a fixed 5,000; BSG had 5,139 open lines in
         // November 2026, so the newest orders were being cut off the tab and
@@ -1654,15 +1654,37 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/cache', 'N/file', 'N/re
                 paged.fetch({ index: i }).data.forEach(function (r) { all.push(rowToItem(r, locId)); });
             }
         });
-        var items = [], blocked = [], kept = 0;
+        var items = [], blocked = [], kept = 0, keptNames = [];
         naturalItemOrder(all).forEach(function (it) {
             if (!it.onhand || open[it.id]) { return; }
-            if (recent.items[it.id]) { kept++; return; }
+            if (recent.items[it.id]) { kept++; if (keptNames.length < 40) { keptNames.push(it.name); } return; }
             var row = { id: it.id, name: it.name, display: it.display || it.desc || '', vendor: it.vendor || '', onhand: it.onhand, committed: it.committed || 0, cost: it.cost || 0 };
             if (it.blocked) { row.blocked = it.blocked; blocked.push(row); } else { items.push(row); }
         });
-        return { ok: true, items: items, blocked: blocked, kept: kept, keptDays: CONFIG.FULL_COUNT_RECENT_DAYS, inStock: all.length,
-            truncated: capped || recent.truncated || openRows.length >= 5000 };
+        // Inactive items never appear in the count list, so nobody can count
+        // them and a full count does not reset them -- but they can still
+        // hold stock, and its value, into the new year. Named so someone
+        // decides. Best effort: the count does not depend on it.
+        var inactive = [];
+        try {
+            withSearch('item', function () {
+                var f = [['type', 'anyof', CONFIG.ITEM_TYPES], 'and', ['isinactive', 'is', 'T'], 'and', ['matrix', 'is', 'F']];
+                if (locId) { f.push('and'); f.push(['inventorylocation', 'anyof', [String(locId)]]); }
+                f.push('and');
+                f.push([[oh, 'greaterthan', '0'], 'or', [oh, 'lessthan', '0']]);
+                return { type: search.Type.ITEM, filters: f, columns: ['itemid', oh] };
+            }, function (srch) {
+                inactive = [];
+                srch.run().each(function (r) {
+                    inactive.push({ id: String(r.id), name: String(r.getValue('itemid') || ''), onhand: parseFloat(r.getValue(oh)) || 0 });
+                    return inactive.length < 200;
+                });
+            });
+        } catch (e) {
+            log.audit({ title: 'invcount: inactive-with-stock check skipped', details: userErr(e) });
+        }
+        return { ok: true, items: items, blocked: blocked, kept: kept, keptNames: keptNames, keptDays: CONFIG.FULL_COUNT_RECENT_DAYS, inStock: all.length,
+            inactive: inactive, truncated: capped || recent.truncated || openRows.length >= 5000 };
     }
 
     // Items a count already adjusted today, so a second submit is a decision
@@ -3319,7 +3341,12 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
         if (!item.blocked) {
             var input = el('input', {
                 class: 'ic-qty', type: 'text', inputmode: 'decimal', enterkeyhint: 'next', autocomplete: 'off', placeholder: 'Qty',
-                'data-qty-for': item.id, value: line ? fmt(line.count) : '', 'aria-label': 'Counted quantity for ' + item.name
+                // The box is what is on the shelf; ticked orders sit on top
+                // of it (setCount adds them). It used to be filled with the
+                // TOTAL, so pressing Enter or Update on a row that already had
+                // ticked orders keyed the total back in as the shelf and
+                // added the ticked units a second time, every time.
+                'data-qty-for': item.id, value: line ? fmt(shelfOf(line)) : '', 'aria-label': 'Counted quantity for ' + item.name
             });
             var btn = el('button', { class: 'ic-btn', type: 'button', text: line ? 'Update' : 'Add' });
             // Right of Add: "counted it, the book is right". Ticking it puts the
@@ -3506,14 +3533,25 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             paintWarn();
             saveSheet(); paintTotals();
         }
+        // This box is the TOTAL (shelf + ticked orders). A total smaller
+        // than the units ticked on open orders has no shelf count left in it
+        // -- it used to be sent as a negative shelf, which NetSuite refused,
+        // leaving the older number saved while this screen showed the new.
+        function tooLow(c) {
+            var t = ordersTotal(line);
+            if (!(c < t)) { return false; }
+            warn.textContent = 'That is less than the ' + fmt(t) + ' units ticked on open orders for this item. Enter at least ' + fmt(t) + ', or untick an order first.';
+            warn.hidden = false;
+            return true;
+        }
         function apply(v) {
             var c = parseCount(v);
-            if (c === null) { return; }
+            if (c === null || tooLow(c)) { return; }
             line.count = c; line.error = ''; row.classList.remove('has-error'); stamp(line); paint();
         }
         input.addEventListener('input', function () {
             var c = parseCount(input.value);
-            if (c === null) { return; }
+            if (c === null || tooLow(c)) { return; }
             line.count = c; line.error = ''; row.classList.remove('has-error'); stamp(line);
             // no input.value rewrite while typing (keeps the caret); update the rest
             paintDelta(); paintWarn();
@@ -3838,7 +3876,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             return;
         }
         var s = state.session;
-        if (!s || s.loc !== state.loc || (s.stale && !s.loading && !state.submitting)) { loadSession(); s = state.session; }
+        // Not while a confirm is open: a reload swaps in a new sheet that has
+        // no uncounted list and no pre-check, leaving the confirm waiting on
+        // answers nobody asked for. The submit itself re-checks every line.
+        if (!s || s.loc !== state.loc || (s.stale && !s.loading && !state.submitting && !state.confirm)) { loadSession(); s = state.session; }
         main.appendChild(deviceLabelField());
         main.appendChild(finishedControl());
         if (s.loading) { main.appendChild(el('div', { class: 'ic-progress', text: 'Loading everyone\'s counts…' })); return; }
@@ -4147,8 +4188,13 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             onOrders ? el('p', {}, [el('b', { text: onOrders + ' of these ' + (onOrders === 1 ? 'has' : 'have') + ' units committed to open sales orders that nobody ticked. ' }),
                 'Those units are usually staged, at the decorator or waiting for pickup. Check the Open orders tab before writing them off; the export marks which items.']) : null,
             u.blocked.length ? el('p', { text: u.blocked.length + ' uncounted item' + (u.blocked.length === 1 ? ' needs' : 's need') + ' inventory detail (serial, lot or bin) and cannot be reset here -- adjust ' + (u.blocked.length === 1 ? 'it' : 'them') + ' the normal way: ' + u.blocked.slice(0, 6).map(function (it) { return it.name; }).join(', ') + (u.blocked.length > 6 ? ', …' : '') + '.' }) : null,
+            (u.inactive && u.inactive.length) ? el('p', {}, [
+                el('b', { text: u.inactive.length + ' inactive item' + (u.inactive.length === 1 ? ' still holds' : 's still hold') + ' stock and ' + (u.inactive.length === 1 ? 'is' : 'are') + ' not part of this count: ' }),
+                u.inactive.slice(0, 12).map(function (it) { return it.name + ' (' + fmt(it.onhand) + ')'; }).join(', ') + (u.inactive.length > 12 ? ', …' : '') + '. Inactive items cannot be counted here and are not reset. Reactivate and count them, or adjust them in NetSuite, or they carry this stock into the new year.'
+            ]) : null,
+            (u.kept && u.keptNames && u.keptNames.length) ? el('p', { text: 'Left as posted: ' + u.keptNames.join(', ') + (u.kept > u.keptNames.length ? ', …' : '') + '. If any of these was a practice count, count it again now so it is part of this count.' }) : null,
             u.kept ? el('p', { text: u.kept + ' item' + (u.kept === 1 ? ' has' : 's have') + ' no open count but ' + (u.kept === 1 ? 'was' : 'were') + ' counted and posted in the last ' + u.keptDays + ' days, so ' + (u.kept === 1 ? 'it is' : 'they are') + ' left as posted.' }) : null,
-            el('p', { class: 'ic-meta', text: 'Inactive items are not listed and are never touched.' }),
+            el('p', { class: 'ic-meta', text: 'Inactive items are never reset.' }),
             el('label', { class: 'ic-sub', for: 'icReviewed' }, [cb, el('span', {}, [el('b', { text: n ? 'I have reviewed the list: these ' + n + ' item' + (n === 1 ? ' is' : 's are') + ' not in the building.' : 'Post this as the full year-end count.' })])])
         ]);
     }
@@ -4810,6 +4856,17 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
         ]);
         if (BOOT.multiLoc) {
             var sel = el('select', { 'aria-label': 'Location', onchange: function (ev) {
+                // The save queue belongs to the location on screen. Switching
+                // used to empty it, so counts keyed in the last second or two
+                // (or while offline) were never sent unless the counter came
+                // back to this location; and a save that landed mid-switch
+                // marked the same item at the NEW location as saved.
+                if (SHARED && ev.target.value !== state.loc && (pendingCount() || sync.inflight)) {
+                    ev.target.value = state.loc;
+                    window.alert('Some counts at this location have not saved to NetSuite yet. Wait until the top of the page says "Saved to NetSuite", then switch location.');
+                    scheduleSync(50);
+                    return;
+                }
                 if (state.order.length && ev.target.value !== state.loc) {
                     // Sheets are per location; switching keeps this one saved under its own location.
                     saveSheet();
@@ -4817,7 +4874,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
                 state.loc = ev.target.value; savePrefs(); loadSheet();
                 state.results = []; state.total = 0; state.page = 0; state.loaded = false; state.searchError = '';
                 state.allOrders = null; ordersCache = {}; state.session = null;
-                sync.dirty = {}; sync.removed = {};
+                sync.dirty = {}; sync.removed = {}; sync.savedAt = {}; sync.goneAt = {};
+                // Other devices' ticks and counts are per location too.
+                others.map = {}; others.lines = {}; others.loadedAt = 0; others.error = '';
+                state.confirm = false; state.countMode = 'spot';
                 render(); // the search view reloads the list for the new location
                 reconcile();
                 if (SHARED && BOOT.canSubmit && state.loc) { loadSession(); }   // the Sheet badge shows what is waiting here
