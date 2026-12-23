@@ -777,3 +777,11 @@ opens the Count tab on that item. The Needs review number includes them.
 Administrators only. The list is read with the existing `uncounted` action,
 at most every three minutes or on Reload; items counted in between drop off
 on the page without another read.
+
+### v2026-12-23.2
+
+The uncounted rows now show their +/- whichever submit is selected (the books
+hold stock and nobody found any), and the Needs review CSV / Excel / PDF
+export includes them: counted 0 against on hand, "NOT COUNTED" in the counted
+by column. The flag on each row still says what a submit would actually do.
+The All export is unchanged.

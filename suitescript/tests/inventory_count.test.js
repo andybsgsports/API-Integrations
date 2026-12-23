@@ -248,6 +248,19 @@ function ok(name) { passed++; console.log('ok  ' + name); }
         assert(calls === 2 && c.notCounted === undefined, 'counters never ask');
         const v = fn(client, 'renderSharedSheetView');
         assert(/'Needs review \(' \+ \(t\.review \+ \(nc \? nc\.length : 0\)\) \+ '\)'/.test(v) && /list\.appendChild\(notCountedRow\(it, full\)\)/.test(v), 'uncounted items are in the Needs review count and list');
+        // ...and its export carries them, each as counted 0 against the books.
+        const ex = { state: { session: { filter: 'review', byItem: {}, items: [{ id: '9', name: 'Z' }], notCounted: { items: [{ id: '1', name: 'P : P-Red-Small', parent: 'P', onhand: 5, cost: 2, vendor: 'V' }, { id: '4', name: 'Y', onhand: -20 }] } } },
+            mergedFor: () => ({ review: true, fresh: {}, onhand: 3, total: 4, orders: [], names: ['A'], latest: 0 }), fmtAt: () => '', out: null };
+        vm.runInNewContext(fn(client, 'notCountedList') + '\n' + fn(client, 'sharedExportLines') + '\nout = sharedExportLines;', ex);
+        let lines = ex.out();
+        assert(lines.length === 3 && lines[1].by === 'NOT COUNTED' && lines[1].count === 0 && lines[1].onhand === 5 && lines[1].parent === 'P' && lines[2].onhand === -20, 'uncounted items are in the Needs review export');
+        ex.state.session.filter = 'all';
+        assert.strictEqual(ex.out().length, 1, 'the All export is the counted items only');
+        const sheet = { CONFIG: { EXPORT_MAX_ROWS: 20000 }, round4, parseFloat, String, Math, isFinite, Array, cleanName: v => String(v || ''), cleanRef: v => String(v || ''), splitColorSize: () => ({ color: '', size: '' }), SHEET_COLS: [], out: null };
+        vm.runInNewContext(fn(src, 'exportSheet') + '\nout = exportSheet;', sheet);
+        const rows = sheet.out('BSG', { scope: 'review', lines: JSON.parse(JSON.stringify(lines)) }).rows;
+        assert(rows[1].delta === -5 && rows[1].value === -10 && rows[2].delta === 20, 'the export shows the +/- for each uncounted item');
+        assert(/off == null \? 'n\/a' : signed\(off\)/.test(fn(client, 'notCountedRow')), 'the row shows the +/- in either mode');
         ok('Needs review lists items nobody has counted');
     }
 

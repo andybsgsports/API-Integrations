@@ -49,7 +49,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/cache', 'N/file', 'N/re
     var CONFIG = {
         TITLE: 'BSG Inventory Count',
         // Shown in the page footer so a device running an old copy is obvious.
-        VERSION: '2026-12-23.1',
+        VERSION: '2026-12-23.2',
         // Internal id of the account the Inventory Adjustment posts against (its
         // header "Account" field). BSG posts counts to 5005 INVENTORY ADJUSTMENT
         // (Cost of Goods Sold), internal id 222 -- confirmed by Andy 2026-09-11.
@@ -1663,7 +1663,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/cache', 'N/file', 'N/re
         naturalItemOrder(all).forEach(function (it) {
             if (!it.onhand || open[it.id]) { return; }
             if (recent.items[it.id]) { kept++; if (keptNames.length < 40) { keptNames.push(it.name); } return; }
-            var row = { id: it.id, name: it.name, display: it.display || it.desc || '', vendor: it.vendor || '', onhand: it.onhand, committed: it.committed || 0, cost: it.cost || 0 };
+            var row = { id: it.id, name: it.name, display: it.display || it.desc || '', vendor: it.vendor || '', parent: it.parent || '', onhand: it.onhand, committed: it.committed || 0, cost: it.cost || 0 };
             if (it.blocked) { row.blocked = it.blocked; blocked.push(row); } else { items.push(row); }
         });
         // Inactive items never appear in the count list, so nobody can count
@@ -2719,7 +2719,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
     }
     function notCountedRow(it, full) {
         var row = el('div', { class: 'ic-row is-review', 'data-uncounted-for': it.id });
-        var resets = full && !it.blocked;
+        // The discrepancy is shown whichever submit is picked: the books say
+        // there is stock and nobody found any. The flag says what a submit
+        // would actually do about it.
+        var off = it.blocked ? null : round4(-it.onhand);
         row.appendChild(el('div', { class: 'ic-info' }, [
             el('div', { class: 'ic-name' }, [itemLink(it.id, it.name)]),
             it.display ? el('div', { class: 'ic-desc', text: it.display }) : null,
@@ -2737,7 +2740,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             } })
         ]));
         row.appendChild(el('div', { class: 'ic-deltacell' }, [
-            el('div', { class: 'ic-delta ' + (!resets ? 'is-zero' : it.onhand > 0 ? 'is-neg' : 'is-pos'), text: resets ? signed(-it.onhand) : 'none' })
+            el('div', { class: 'ic-delta ' + (off == null ? 'is-zero' : off < 0 ? 'is-neg' : 'is-pos'), text: off == null ? 'n/a' : signed(off) })
         ]));
         row.appendChild(el('div', { class: 'ic-xcell' }));
         row.appendChild(el('div', { class: 'ic-rowpanel' }));
@@ -3922,6 +3925,14 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             out.push({ name: f.name || m.name, display: f.display || f.desc || '', vendor: f.vendor || '', parent: f.parent || '', cost: f.cost,
                 onhand: g.onhand, count: g.total, orders: g.orders, by: g.names.join(', '), when: fmtAt(g.latest) });
         });
+        // Needs review ends with the items nobody counted, so its export does
+        // too: counted 0 against what the books hold, marked NOT COUNTED.
+        if (s.filter === 'review') {
+            (notCountedList(s) || []).forEach(function (it) {
+                out.push({ name: it.name, display: it.display || '', vendor: it.vendor || '', parent: it.parent || '', cost: it.cost,
+                    onhand: it.onhand, count: 0, orders: [], by: 'NOT COUNTED', when: '' });
+            });
+        }
         return out;
     }
 
