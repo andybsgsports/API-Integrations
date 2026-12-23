@@ -225,5 +225,31 @@ function ok(name) { passed++; console.log('ok  ' + name); }
         ok('first item of a pulled fulfillment is listed');
     }
 
+    // Items with stock that nobody counted had no row on the Sheet, so Needs
+    // review never showed them -- though a full count resets every one to 0.
+    {
+        let calls = 0, renders = 0, answer = { ok: true, items: [{ id: '1', name: 'A', onhand: 5 }, { id: '2', name: 'B', onhand: 3 }], blocked: [{ id: '3', name: 'C', onhand: 1, blocked: 'serialized' }] };
+        const s = { byItem: {}, filter: 'review' };
+        const ctx = { BOOT: { canSubmit: true }, Date, state: { session: s, view: 'sheet', loc: '2' }, render() { renders++; },
+            apiPost: () => { calls++; return Promise.resolve(answer); }, out: null };
+        vm.runInNewContext(fn(client, 'loadNotCounted') + '\n' + fn(client, 'notCountedList') + '\nout = { load: loadNotCounted, list: notCountedList };', ctx);
+        assert.strictEqual(ctx.out.list(s), null, 'nothing is claimed before the list is read');
+        ctx.out.load(s); ctx.out.load(s); await tick();
+        assert(calls === 1 && renders === 1, 'read once, then drawn');
+        assert.strictEqual(ctx.out.list(s).map(i => i.id).join(), '1,2,3');
+        s.byItem['2'] = { id: '2' };
+        assert.strictEqual(ctx.out.list(s).map(i => i.id).join(), '1,3', 'an item counted since drops off without another read');
+        ctx.out.load(s); await tick();
+        assert.strictEqual(calls, 1, 'not read again within three minutes');
+        answer = { ok: false, error: 'down' };
+        ctx.out.load(s, true); await tick();
+        assert(calls === 2 && s.notCounted.error === 'down' && ctx.out.list(s).length === 2, 'a failed re-read keeps the last list and says so');
+        ctx.BOOT.canSubmit = false; const c = {}; ctx.out.load(c);
+        assert(calls === 2 && c.notCounted === undefined, 'counters never ask');
+        const v = fn(client, 'renderSharedSheetView');
+        assert(/'Needs review \(' \+ \(t\.review \+ \(nc \? nc\.length : 0\)\) \+ '\)'/.test(v) && /list\.appendChild\(notCountedRow\(it, full\)\)/.test(v), 'uncounted items are in the Needs review count and list');
+        ok('Needs review lists items nobody has counted');
+    }
+
     console.log('\n' + passed + ' checks passed');
 })().catch(e => { console.error('FAIL: ' + e.message); process.exit(1); });

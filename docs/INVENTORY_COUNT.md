@@ -758,3 +758,22 @@ orders at Badger Sporting Goods, every one-item order among them.
 
 The search no longer filters on `mainline`; cost rows are still excluded by
 `cogs = F` and rows are still de-duplicated per fulfillment and item.
+
+## Uncounted items under Needs review (v2026-12-23.1)
+
+Asked for during the year-end count on 23 December: three items with stock
+had not been counted and were nowhere on the Sheet.
+
+Needs review listed only *counted* items whose count differed from on hand.
+An item with stock that nobody counted has no count line, so it had no row,
+even though a full year-end count resets it to 0 -- a discrepancy as real as
+a miscount. It could only be seen behind the "Not counted yet" button or on
+the full-count confirm screen.
+
+Needs review now ends with those items: each row shows the on-hand quantity,
+what a submit would do to it (reset to 0 in a full count, nothing in a spot
+count), any quantity committed to open orders, and a **Count it** button that
+opens the Count tab on that item. The Needs review number includes them.
+Administrators only. The list is read with the existing `uncounted` action,
+at most every three minutes or on Reload; items counted in between drop off
+on the page without another read.

@@ -49,7 +49,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/cache', 'N/file', 'N/re
     var CONFIG = {
         TITLE: 'BSG Inventory Count',
         // Shown in the page footer so a device running an old copy is obvious.
-        VERSION: '2026-12-18.2',
+        VERSION: '2026-12-23.1',
         // Internal id of the account the Inventory Adjustment posts against (its
         // header "Account" field). BSG posts counts to 5005 INVENTORY ADJUSTMENT
         // (Cost of Goods Sold), internal id 222 -- confirmed by Andy 2026-09-11.
@@ -2694,6 +2694,55 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
     }
     // The item name opens its record in a new tab. The generic item page takes
     // any item type, so no record-type lookup is needed.
+    // Items with stock on the books that nobody has counted yet. A full count
+    // resets every one of them to 0, so each is a discrepancy as real as a
+    // miscount -- but with no count line it had no row on the Sheet, and
+    // Needs review showed only the counted items that were off. They are
+    // listed under Needs review now. The list is read from NetSuite at most
+    // every three minutes; items counted since are dropped here, on the page.
+    function loadNotCounted(s, force) {
+        if (!BOOT.canSubmit) { return; }
+        var u = s.notCounted;
+        if (u && (u.loading || (!force && Date.now() - (u.at || 0) < 180000))) { return; }
+        u = s.notCounted = { loading: true, at: Date.now(), items: u ? u.items : null, error: '' };
+        apiPost('uncounted', { loc: state.loc || '' }).then(function (r) {
+            u.loading = false; u.at = Date.now();
+            if (r && r.ok && !r.truncated) { u.items = (r.items || []).concat(r.blocked || []); u.error = ''; }
+            else { u.error = (r && r.error) || (r && r.truncated ? 'too many items to list whole.' : 'Could not reach NetSuite.'); }
+            if (state.session && state.session.notCounted === u && state.view === 'sheet' && !state.confirm && !state.submitting) { render(); }
+        });
+    }
+    function notCountedList(s) {
+        var u = s.notCounted;
+        if (!u || !u.items) { return null; }
+        return u.items.filter(function (it) { return !s.byItem[it.id]; });
+    }
+    function notCountedRow(it, full) {
+        var row = el('div', { class: 'ic-row is-review', 'data-uncounted-for': it.id });
+        var resets = full && !it.blocked;
+        row.appendChild(el('div', { class: 'ic-info' }, [
+            el('div', { class: 'ic-name' }, [itemLink(it.id, it.name)]),
+            it.display ? el('div', { class: 'ic-desc', text: it.display }) : null,
+            el('div', { class: 'ic-flag is-review', text: it.blocked ? 'Not counted - needs inventory detail (' + it.blocked + '), cannot be reset here'
+                : full ? 'Not counted - the full count resets it to 0' : 'Not counted - a spot count leaves it as it is' }),
+            it.committed > 0 ? el('div', { class: 'ic-flag', text: fmt(it.committed) + ' committed to open orders' }) : null
+        ]));
+        row.appendChild(el('div', { class: 'ic-num', 'data-label': 'On hand', text: fmt(it.onhand) }));
+        row.appendChild(el('div', { class: 'ic-num', 'data-label': 'Avail', text: '' }));
+        row.appendChild(el('div', { class: 'ic-num', 'data-label': 'Committed', text: fmt(it.committed || 0) }));
+        row.appendChild(el('div', { class: 'ic-num', 'data-label': 'On order', text: '' }));
+        row.appendChild(el('div', { class: 'ic-line-ctl' }, [
+            el('button', { class: 'ic-btn is-ghost is-sm', type: 'button', text: 'Count it', onclick: function () {
+                state.q = String(it.name || '').split(' : ').pop(); state.loaded = false; state.results = []; state.view = 'search'; render();
+            } })
+        ]));
+        row.appendChild(el('div', { class: 'ic-deltacell' }, [
+            el('div', { class: 'ic-delta ' + (!resets ? 'is-zero' : it.onhand > 0 ? 'is-neg' : 'is-pos'), text: resets ? signed(-it.onhand) : 'none' })
+        ]));
+        row.appendChild(el('div', { class: 'ic-xcell' }));
+        row.appendChild(el('div', { class: 'ic-rowpanel' }));
+        return row;
+    }
     function itemLink(id, name) {
         if (!id) { return el('span', { text: name }); }
         return el('a', { href: '/app/common/item/item.nl?id=' + encodeURIComponent(id), target: '_blank', rel: 'noopener', title: 'Open the item record in a new tab', text: name });
@@ -3625,6 +3674,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
         state.session = { loc: state.loc, loading: true, error: '', lines: [], items: [], byItem: {}, fresh: {}, freshDone: false, loadedAt: 0, truncated: false,
             excluded: carried.excluded || {}, overrides: carried.overrides || {}, overrideSig: carried.overrideSig || {}, droppedOverrides: prev.loc === state.loc ? (prev.droppedOverrides || []) : [],
             remaining: prev.loc === state.loc ? prev.remaining : undefined,
+            notCounted: prev.loc === state.loc ? prev.notCounted : undefined,
             filter: prev.filter || 'all', precheck: null };
         var s = state.session;
         apiGet('session', { loc: state.loc || '' }).then(function (res) {
@@ -3894,6 +3944,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             return;
         }
         if (!s.freshDone) { loadFresh(s); }
+        if (!s.notCounted || s.filter === 'review') { loadNotCounted(s); }
+        var nc = notCountedList(s);
         var t = sharedTotals(s);
         var counterKeys = Object.keys(t.counters).sort();
         main.appendChild(el('div', { class: 'ic-sum' }, [
@@ -3962,13 +4014,13 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             return;
         }
         main.appendChild(el('div', { class: 'ic-listhead' }, [
-            el('div', { class: 'ic-count', text: t.lines + ' line' + (t.lines === 1 ? '' : 's') + ' from ' + counterKeys.length + ' counter' + (counterKeys.length === 1 ? '' : 's') + ' · ' + t.review + ' to review · ' + t.changed + ' change' + (t.changed === 1 ? '' : 's') + (s.loadedAt ? ' · loaded ' + fmtWhen(s.loadedAt) : '') }),
+            el('div', { class: 'ic-count', text: t.lines + ' line' + (t.lines === 1 ? '' : 's') + ' from ' + counterKeys.length + ' counter' + (counterKeys.length === 1 ? '' : 's') + ' · ' + t.review + ' to review · ' + t.changed + ' change' + (t.changed === 1 ? '' : 's') + (nc ? ' · ' + nc.length + ' not counted' : '') + (s.loadedAt ? ' · loaded ' + fmtWhen(s.loadedAt) : '') }),
             el('div', { class: 'ic-actions' }, [
                 el('div', { class: 'ic-seg', role: 'group', 'aria-label': 'Which items to list' }, [
                     el('button', { class: 'ic-segbtn' + (s.filter === 'all' ? ' is-on' : ''), type: 'button', text: 'All', onclick: function () { s.filter = 'all'; render(); } }),
-                    el('button', { class: 'ic-segbtn' + (s.filter === 'review' ? ' is-on' : ''), type: 'button', text: 'Needs review (' + t.review + ')', onclick: function () { s.filter = 'review'; render(); } })
+                    el('button', { class: 'ic-segbtn' + (s.filter === 'review' ? ' is-on' : ''), type: 'button', text: 'Needs review (' + (t.review + (nc ? nc.length : 0)) + ')', onclick: function () { s.filter = 'review'; render(); } })
                 ]),
-                el('button', { class: 'ic-btn is-ghost is-sm', type: 'button', text: 'Reload', onclick: function () { state.submitError = ''; loadSession(); render(); } })
+                el('button', { class: 'ic-btn is-ghost is-sm', type: 'button', text: 'Reload', onclick: function () { state.submitError = ''; loadSession(); loadNotCounted(state.session, true); render(); } })
             ])
         ]));
         var list = el('div', { class: 'ic-list' });
@@ -3978,6 +4030,23 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             shown++;
             list.appendChild(sharedRow(m));
         });
+        var ncNote = null;
+        if (s.filter === 'review') {
+            var nu = s.notCounted || {};
+            if (nc && nc.length) {
+                shown += nc.length;
+                list.appendChild(el('div', { class: 'ic-commit-warn', id: 'icNotCounted' }, [el('p', {}, [
+                    el('b', { text: nc.length + ' item' + (nc.length === 1 ? '' : 's') + ' with stock on the books ' + (nc.length === 1 ? 'has' : 'have') + ' not been counted. ' }),
+                    full ? 'The full count resets each to 0 unless someone counts it first.' : 'A spot count leaves them as they are; a full year-end count would reset each to 0.',
+                    nu.at ? ' Listed ' + fmtWhen(nu.at) + '.' : ''
+                ])]));
+                nc.slice(0, 1000).forEach(function (it) { list.appendChild(notCountedRow(it, full)); });
+                if (nc.length > 1000) { list.appendChild(el('div', { class: 'ic-meta', text: '... and ' + (nc.length - 1000) + ' more. The Not counted yet button below exports every one.' })); }
+            } else if (!nc && nu.loading) {
+                ncNote = el('div', { class: 'ic-progress', text: 'Listing the items nobody has counted yet…' });
+            }
+            if (nu.error) { ncNote = el('div', { class: 'ic-warn', text: 'Could not list the items nobody has counted: ' + nu.error + ' Press Reload to try again.' }); }
+        }
         main.appendChild(el('div', { class: 'ic-table is-sheet' }, [
             el('div', { class: 'ic-thead' }, [
                 el('div', { text: 'Item' }), el('div', { class: 'ic-th-num', text: 'On hand' }), el('div', { class: 'ic-th-num', text: 'Avail' }),
@@ -3986,7 +4055,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline-offset:0
             ]),
             list
         ]));
-        if (!shown) { main.appendChild(el('div', { class: 'ic-empty', text: 'Nothing needs review.' })); }
+        if (ncNote) { main.appendChild(ncNote); }
+        if (!shown && !ncNote) { main.appendChild(el('div', { class: 'ic-empty', text: 'Nothing needs review.' })); }
 
         var form = el('div', { class: 'ic-form' });
         form.appendChild(el('div', {}, [
